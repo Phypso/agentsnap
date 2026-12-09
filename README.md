@@ -6,6 +6,16 @@ It is built for workflows where a person tests a web app visually, then hands st
 
 ![AgentSnap icon](icons/icon-128.png)
 
+## Product tour
+
+| Region capture | Element capture |
+| --- | --- |
+| ![AgentSnap region capture presentation](presentation_screenshots/01_agentsnap-custom-region.png) | ![AgentSnap element capture presentation](presentation_screenshots/02_agentsnap-dom-region.png) |
+
+| Issue creation | Project management |
+| --- | --- |
+| ![AgentSnap issue creation presentation](presentation_screenshots/03_agentsnap-issue-creation.png) | ![AgentSnap project management presentation](presentation_screenshots/04_agentsnap-extension-menu.png) |
+
 ## Features
 
 - Create separate capture projects for different testing passes or applications.
