@@ -1,0 +1,17 @@
+{
+  "name": "agentsnap",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Firefox extension for capturing DOM and visual QA issues into agent-readable bundles.",
+  "scripts": {
+    "test": "node tests/run-tests.js",
+    "lint": "web-ext lint --source-dir . --ignore-files node_modules tests test-artifacts dist dist-signed .venv package.json package-lock.json requirements-dev.txt README.md .gitignore icons/agentsnap-icon-source.png",
+    "check": "node --check background/background.js && node --check content/content.js && node --check popup/popup.js && node --check shared/markdown.js && node --check shared/zip.js && npm test && npm run lint",
+    "build": "web-ext build --source-dir . --artifacts-dir dist --overwrite-dest --filename {name}-{version}.xpi --ignore-files node_modules tests test-artifacts dist dist-signed .venv package.json package-lock.json requirements-dev.txt README.md .gitignore icons/agentsnap-icon-source.png",
+    "sign": "web-ext sign --source-dir . --artifacts-dir dist-signed --channel unlisted --ignore-files node_modules tests test-artifacts dist dist-signed .venv package.json package-lock.json requirements-dev.txt README.md .gitignore icons/agentsnap-icon-source.png"
+  },
+  "license": "MPL-2.0",
+  "devDependencies": {
+    "web-ext": "10.8.0"
+  }
+}

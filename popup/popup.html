@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AgentSnap</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <main class="popup-shell">
+      <header class="header">
+        <div>
+          <h1>AgentSnap</h1>
+          <p>Capture browser QA issues for an agent.</p>
+        </div>
+      </header>
+
+      <section class="panel">
+        <label class="field-label" for="project-name">New project</label>
+        <div class="new-project-row">
+          <input id="project-name" type="text" maxlength="100" placeholder="checkout-pass">
+          <button id="create-project" class="button button-secondary" type="button">Create</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <label class="field-label" for="project-select">Active project</label>
+        <select id="project-select" disabled></select>
+        <div id="active-project-meta" class="muted project-meta">No project yet.</div>
+        <div class="capture-grid">
+          <button id="capture-element" class="button button-primary" type="button" disabled>Capture element</button>
+          <button id="capture-region" class="button button-primary" type="button" disabled>Capture region</button>
+        </div>
+        <button id="toggle-dock" class="button button-secondary dock-toggle" type="button">Hide floating shortcuts</button>
+        <div class="capture-grid secondary-actions">
+          <button id="export-project" class="button button-secondary" type="button" disabled>Export zip</button>
+          <button id="delete-project" class="button button-danger" type="button" disabled>Delete project</button>
+        </div>
+      </section>
+
+      <section class="panel entries-panel">
+        <div class="entries-header">
+          <h2>Entries</h2>
+          <span id="entry-count" class="muted">0</span>
+        </div>
+        <div id="entries-empty" class="empty-state">Select or create a project, then capture an element or region.</div>
+        <ol id="entries-list" class="entries-list"></ol>
+        <div id="entries-pagination" class="entries-pagination"></div>
+      </section>
+
+      <div id="status" class="status" role="status" aria-live="polite"></div>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

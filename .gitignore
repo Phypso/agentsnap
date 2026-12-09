@@ -1,0 +1,12 @@
+node_modules/
+.venv/
+test-artifacts/
+dist/
+dist-signed/
+__pycache__/
+*.py[cod]
+*.zip
+.DS_Store
+plans/
+web-ext-artifacts/
+*.xpi

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AgentSnap Test Page</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui, sans-serif;
+        background: #f8fafc;
+        color: #0f172a;
+      }
+      nav {
+        position: fixed;
+        top: 0;
+        right: 0;
+        left: 0;
+        z-index: 10;
+        display: flex;
+        gap: 20px;
+        padding: 16px 28px;
+        background: #111827;
+        color: white;
+      }
+      main {
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 100px 24px 900px;
+      }
+      .card {
+        margin: 24px 0;
+        padding: 24px;
+        border: 1px solid #cbd5e1;
+        border-radius: 14px;
+        background: white;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+      }
+      .broken-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .broken-button {
+        width: 170px;
+        height: 34px;
+        overflow: hidden;
+        border: 0;
+        border-radius: 8px;
+        background: #7c3aed;
+        color: white;
+        font-weight: 700;
+      }
+      .overlap-target {
+        position: relative;
+        width: 280px;
+        height: 90px;
+        padding: 14px;
+        border: 1px solid #94a3b8;
+        border-radius: 10px;
+        background: #e0f2fe;
+      }
+      .overlapper {
+        position: absolute;
+        right: -18px;
+        bottom: -18px;
+        padding: 10px 16px;
+        border-radius: 8px;
+        background: #ef4444;
+        color: white;
+      }
+      input {
+        padding: 10px;
+        border: 1px solid #64748b;
+        border-radius: 8px;
+      }
+      .spacer {
+        height: 420px;
+      }
+    </style>
+  </head>
+  <body>
+    <nav data-testid="fixed-nav">
+      <strong>AgentSnap test</strong>
+      <span>Home</span>
+      <span>Checkout</span>
+      <span>Settings</span>
+    </nav>
+    <main>
+      <h1>AgentSnap test page</h1>
+      <p>This page intentionally contains simple visual targets for capture testing.</p>
+
+      <section class="card">
+        <h2>Element capture target</h2>
+        <div class="broken-row">
+          <button class="broken-button" data-testid="clipped-submit">Submit payment details</button>
+          <span>The button text is intentionally clipped.</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Overlap target</h2>
+        <div class="overlap-target" aria-label="discount summary">
+          Discount summary
+          <div class="overlapper">Overlapping badge</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Form control</h2>
+        <label for="discount">Discount code</label>
+        <input id="discount" name="discount" placeholder="SAVE20" value="SAVE20">
+      </section>
+
+      <div class="spacer"></div>
+
+      <section class="card">
+        <h2>Scrolled target</h2>
+        <button id="deep-action" role="button">Deep page action</button>
+      </section>
+    </main>
+  </body>
+</html>
