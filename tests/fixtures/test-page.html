@@ -112,6 +112,25 @@
         <input id="discount" name="discount" placeholder="SAVE20" value="SAVE20">
       </section>
 
+      <section class="card">
+        <h2>Shadow DOM target</h2>
+        <div class="shadow-scroll" data-testid="shadow-scroll" style="height: 110px; overflow-y: auto; border: 1px solid #64748b; border-radius: 8px; padding: 8px;">
+          <div style="height: 60px;">Scroll down inside this container.</div>
+          <shadow-host></shadow-host>
+          <div style="height: 160px;">Tail content keeps the container scrollable.</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Frame target</h2>
+        <iframe data-testid="embedded-frame" src="/tests/fixtures/frame-content.html" style="width: 320px; height: 120px; border: 1px solid #94a3b8;"></iframe>
+      </section>
+
+      <section class="card">
+        <h2>Broken resource</h2>
+        <img src="/tests/fixtures/definitely-missing-image.png" alt="broken fixture image" width="32" height="32">
+      </section>
+
       <div class="spacer"></div>
 
       <section class="card">
@@ -119,5 +138,33 @@
         <button id="deep-action" role="button">Deep page action</button>
       </section>
     </main>
+    <script>
+      (() => {
+        const host = document.querySelector("shadow-host");
+        const root = host.attachShadow({ mode: "open" });
+        root.innerHTML = `
+          <style>
+            .shadow-button {
+              padding: 10px 18px;
+              border: 0;
+              border-radius: 8px;
+              background: #0d9488;
+              color: white;
+              font-weight: 600;
+            }
+          </style>
+          <div class="shadow-wrapper">
+            <button class="shadow-button" data-testid="shadow-button">Shadow action</button>
+          </div>`;
+      })();
+    </script>
+    <script>
+      console.error("AgentSnap fixture console error");
+      console.warn("AgentSnap fixture console warning");
+      setTimeout(() => { throw new Error("AgentSnap fixture uncaught error"); }, 50);
+      setTimeout(() => { Promise.reject(new Error("AgentSnap fixture rejection")); }, 60);
+      fetch("/tests/fixtures/definitely-missing-resource.txt?token=fixture-secret-value").catch(() => {});
+      fetch("http://127.0.0.1:1/unreachable-endpoint?key=fixture-key-value").catch(() => {});
+    </script>
   </body>
 </html>

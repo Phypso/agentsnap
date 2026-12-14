@@ -1,17 +1,29 @@
 {
   "name": "agentsnap",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Firefox extension for capturing DOM and visual QA issues into agent-readable bundles.",
+  "description": "Browser extension for capturing DOM and visual QA issues into agent-readable bundles.",
   "scripts": {
     "test": "node tests/run-tests.js",
-    "lint": "web-ext lint --source-dir . --ignore-files node_modules tests test-artifacts dist dist-signed .venv package.json package-lock.json requirements-dev.txt README.md .gitignore icons/agentsnap-icon-source.png presentation_screenshots HANDOFF.md plans .render-tool",
-    "check": "node --check background/background.js && node --check content/content.js && node --check popup/popup.js && node --check shared/markdown.js && node --check shared/zip.js && npm test && npm run lint",
-    "build": "web-ext build --source-dir . --artifacts-dir dist --overwrite-dest --filename {name}-{version}.xpi --ignore-files node_modules tests test-artifacts dist dist-signed .venv package.json package-lock.json requirements-dev.txt README.md .gitignore icons/agentsnap-icon-source.png presentation_screenshots HANDOFF.md plans .render-tool",
-    "sign": "web-ext sign --source-dir . --artifacts-dir dist-signed --channel unlisted --ignore-files node_modules tests test-artifacts dist dist-signed .venv package.json package-lock.json requirements-dev.txt README.md .gitignore icons/agentsnap-icon-source.png presentation_screenshots HANDOFF.md plans .render-tool"
+    "lint": "web-ext lint --source-dir . --ignore-files node_modules tests test-artifacts dist dist-signed .venv package.json package-lock.json requirements-dev.txt README.md .gitignore icons/agentsnap-icon-source.png assets asset_maker HANDOFF.md plans agent scripts store",
+    "check": "node --check background/background.js && node --check content/content.js && node --check content/diagnostics.js && node --check content/diagnostics-page.js && node --check popup/popup.js && node --check shared/selectors.js && node --check shared/screenshot.js && node --check shared/platform.js && node --check shared/markdown.js && node --check shared/issues.js && node --check shared/zip.js && node --check scripts/build-chromium.js && node --check agent/src/config.js && node --check agent/src/inbox.js && node --check agent/src/payload.js && node --check agent/src/bridge.js && node --check agent/src/cli.js && node --check agent/src/mcp-server.mjs && npm test && npm run lint",
+    "build": "npm run build:firefox && npm run build:chromium",
+    "build:firefox": "web-ext build --source-dir . --artifacts-dir dist/firefox --overwrite-dest --filename {name}-{version}.xpi --ignore-files node_modules tests test-artifacts dist dist-signed .venv package.json package-lock.json requirements-dev.txt README.md .gitignore icons/agentsnap-icon-source.png assets asset_maker HANDOFF.md plans agent scripts store",
+    "build:chromium": "node scripts/build-chromium.js",
+    "package:chromium": "node scripts/build-chromium.js --zip",
+    "sign": "web-ext sign --source-dir . --artifacts-dir dist-signed --channel unlisted --ignore-files node_modules tests test-artifacts dist dist-signed .venv package.json package-lock.json requirements-dev.txt README.md .gitignore icons/agentsnap-icon-source.png assets asset_maker HANDOFF.md plans agent scripts store",
+    "agent:check": "node agent/src/cli.js inbox check --recent",
+    "agent:wait": "node agent/src/cli.js inbox wait",
+    "agent:bridge": "node agent/src/cli.js bridge start",
+    "agent:mcp": "node agent/src/cli.js mcp"
   },
   "license": "MPL-2.0",
   "devDependencies": {
-    "web-ext": "10.8.0"
+    "web-ext": "10.8.0",
+    "webextension-polyfill": "0.12.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
   }
 }

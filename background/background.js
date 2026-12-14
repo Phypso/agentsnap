@@ -1,10 +1,15 @@
-/* global browser, AgentSnapMarkdown, AgentSnapZip, Image */
+/* global browser, AgentSnapMarkdown, AgentSnapZip, AgentSnapIssues, AgentSnapPlatform */
 
 const AGENTSNAP_STORAGE_KEYS = {
   projects: "projects",
   activeProjectId: "activeProjectId"
 };
 const DOCK_HIDDEN_KEY = "agentsnapDockHidden";
+const AGENT_INBOX_KEYS = {
+  url: "agentInboxUrl",
+  token: "agentInboxToken",
+  autoSend: "agentInboxAutoSend"
+};
 
 function createId(prefix) {
   if (typeof crypto !== "undefined" && crypto.randomUUID) {
@@ -43,6 +48,59 @@ function sanitizeViewport(viewport) {
   };
 }
 
+function sanitizeComputedStyle(style) {
+  if (!style || typeof style !== "object") return null;
+  const output = {};
+  const keys = Object.keys(style).slice(0, 80);
+  for (const key of keys) {
+    if (!/^[a-z-]{1,64}$/.test(key)) continue;
+    const value = requireString(style[key]).slice(0, 500);
+    if (value) output[key] = value;
+  }
+  return Object.keys(output).length > 0 ? output : null;
+}
+
+function sanitizeScrollInfo(info) {
+  if (!info || typeof info !== "object") return null;
+  return {
+    scrollTop: sanitizeNumber(info.scrollTop),
+    scrollLeft: sanitizeNumber(info.scrollLeft),
+    scrollHeight: Math.max(0, sanitizeNumber(info.scrollHeight)),
+    scrollWidth: Math.max(0, sanitizeNumber(info.scrollWidth)),
+    clientHeight: Math.max(0, sanitizeNumber(info.clientHeight)),
+    clientWidth: Math.max(0, sanitizeNumber(info.clientWidth))
+  };
+}
+
+function sanitizeVisibility(visibility) {
+  if (!visibility || typeof visibility !== "object") return null;
+  const state = ["fully-visible", "partially-visible", "offscreen", "hidden", "unknown"].includes(visibility.state)
+    ? visibility.state
+    : "unknown";
+  const documentScroll = visibility.documentScroll && typeof visibility.documentScroll === "object"
+    ? {
+        x: sanitizeNumber(visibility.documentScroll.x),
+        y: sanitizeNumber(visibility.documentScroll.y),
+        width: Math.max(0, sanitizeNumber(visibility.documentScroll.width)),
+        height: Math.max(0, sanitizeNumber(visibility.documentScroll.height))
+      }
+    : null;
+  const ancestor = visibility.scrollableAncestor && typeof visibility.scrollableAncestor === "object"
+    ? {
+        selector: requireString(visibility.scrollableAncestor.selector).slice(0, 600),
+        ...sanitizeScrollInfo(visibility.scrollableAncestor)
+      }
+    : null;
+  return {
+    state,
+    intersectionRatio: Math.max(0, Math.min(1, sanitizeNumber(visibility.intersectionRatio))),
+    intersectionRect: sanitizeRect(visibility.intersectionRect),
+    documentScroll,
+    elementScroll: sanitizeScrollInfo(visibility.elementScroll),
+    scrollableAncestor: ancestor && ancestor.selector ? ancestor : null
+  };
+}
+
 function sanitizeElement(element) {
   if (!element || typeof element !== "object") return null;
   return {
@@ -58,7 +116,70 @@ function sanitizeElement(element) {
     role: requireString(element.role).slice(0, 200),
     ariaLabel: requireString(element.ariaLabel).slice(0, 300),
     testId: requireString(element.testId).slice(0, 200),
-    name: requireString(element.name).slice(0, 200)
+    name: requireString(element.name).slice(0, 200),
+    frameUrl: AgentSnapIssues.redactUrl(requireString(element.frameUrl)).slice(0, 2000),
+    computedStyle: sanitizeComputedStyle(element.computedStyle),
+    visibility: sanitizeVisibility(element.visibility)
+  };
+}
+
+function sanitizeEnvironment(environment) {
+  if (!environment || typeof environment !== "object") return null;
+  const languages = Array.isArray(environment.languages)
+    ? environment.languages.filter((item) => typeof item === "string").slice(0, 8).map((item) => item.slice(0, 50))
+    : [];
+  const colorScheme = ["dark", "light"].includes(environment.prefersColorScheme) ? environment.prefersColorScheme : "";
+  return {
+    browserName: requireString(environment.browserName).slice(0, 100),
+    browserVersion: requireString(environment.browserVersion).slice(0, 100),
+    userAgent: requireString(environment.userAgent).slice(0, 500),
+    platform: requireString(environment.platform).slice(0, 200),
+    language: requireString(environment.language).slice(0, 50),
+    languages,
+    timezone: requireString(environment.timezone).slice(0, 100),
+    prefersColorScheme: colorScheme,
+    online: typeof environment.online === "boolean" ? environment.online : null,
+    viewport: sanitizeViewport(environment.viewport),
+    capturedAt: requireString(environment.capturedAt).slice(0, 64)
+  };
+}
+
+function sanitizeDiagnosticsEntry(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const message = requireString(entry.message).slice(0, 500);
+  if (!message) return null;
+  return {
+    message,
+    url: AgentSnapIssues.redactUrl(requireString(entry.url)).slice(0, 2000),
+    source: AgentSnapIssues.redactUrl(requireString(entry.source)).slice(0, 2000),
+    line: Math.max(0, Math.min(100000, sanitizeNumber(entry.line))),
+    column: Math.max(0, Math.min(100000, sanitizeNumber(entry.column))),
+    timestamp: sanitizeNumber(entry.timestamp)
+  };
+}
+
+function sanitizeDiagnosticsList(list, allowStatus) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 50).map((entry) => {
+    const sanitized = sanitizeDiagnosticsEntry(entry);
+    if (!sanitized) return null;
+    if (allowStatus) {
+      sanitized.status = Math.max(0, Math.min(999, sanitizeNumber(entry.status)));
+      sanitized.method = requireString(entry.method).slice(0, 16);
+    }
+    return sanitized;
+  }).filter(Boolean);
+}
+
+function sanitizeDiagnostics(diagnostics) {
+  if (!diagnostics || typeof diagnostics !== "object") return null;
+  return {
+    errors: sanitizeDiagnosticsList(diagnostics.errors),
+    rejections: sanitizeDiagnosticsList(diagnostics.rejections),
+    consoleErrors: sanitizeDiagnosticsList(diagnostics.consoleErrors),
+    consoleWarnings: sanitizeDiagnosticsList(diagnostics.consoleWarnings),
+    resourceErrors: sanitizeDiagnosticsList(diagnostics.resourceErrors),
+    network: sanitizeDiagnosticsList(diagnostics.network, true)
   };
 }
 
@@ -89,6 +210,8 @@ function sanitizeCaptureItem(payload) {
     rect: sanitizeRect(payload.rect),
     viewport: sanitizeViewport(payload.viewport),
     element: type === "element" ? sanitizeElement(payload.element) : null,
+    environment: sanitizeEnvironment(payload.environment),
+    diagnostics: sanitizeDiagnostics(payload.diagnostics),
     screenshotDataUrl: sanitizeScreenshotDataUrl(payload.screenshotDataUrl),
     screenshotError: requireString(payload.screenshotError).slice(0, 500) || null
   };
@@ -116,6 +239,8 @@ function legacyCaptureFromEntry(entry) {
     rect: entry.rect || null,
     viewport: entry.viewport || null,
     element: entry.element || null,
+    environment: entry.environment || null,
+    diagnostics: entry.diagnostics || null,
     assetPath: entry.assetPath || null,
     screenshotError: entry.screenshotError || null
   };
@@ -141,6 +266,164 @@ function normalizeProject(project) {
     ...project,
     entries: (project.entries || []).map(normalizeEntry)
   };
+}
+
+const NETWORK_DIAGNOSTICS_TTL_MS = 5 * 60 * 1000;
+const NETWORK_DIAGNOSTICS_MAX_PER_TAB = 50;
+const networkDiagnosticsByTab = new Map();
+const networkDiagnosticsQueueByTab = new Map();
+
+function pruneNetworkDiagnostics(list, now) {
+  return list.filter((entry) => now - entry.timestamp <= NETWORK_DIAGNOSTICS_TTL_MS);
+}
+
+function networkDiagnosticsStorageKey(tabId) {
+  return `networkDiagnostics:${tabId}`;
+}
+
+function sessionNetworkDiagnosticsAvailable() {
+  return Boolean(browser.storage && browser.storage.session);
+}
+
+async function readNetworkDiagnosticsList(tabId) {
+  if (!sessionNetworkDiagnosticsAvailable()) {
+    return networkDiagnosticsByTab.get(tabId) || [];
+  }
+  const key = networkDiagnosticsStorageKey(tabId);
+  const stored = await browser.storage.session.get(key);
+  return Array.isArray(stored[key]) ? stored[key] : [];
+}
+
+async function writeNetworkDiagnosticsList(tabId, list) {
+  if (!sessionNetworkDiagnosticsAvailable()) {
+    if (list.length > 0) networkDiagnosticsByTab.set(tabId, list);
+    else networkDiagnosticsByTab.delete(tabId);
+    return;
+  }
+  const key = networkDiagnosticsStorageKey(tabId);
+  if (list.length > 0) await browser.storage.session.set({ [key]: list });
+  else await browser.storage.session.remove(key);
+}
+
+function queueNetworkDiagnosticsUpdate(tabId, update) {
+  if (typeof tabId !== "number" || tabId < 0) return Promise.resolve([]);
+  const previous = networkDiagnosticsQueueByTab.get(tabId) || Promise.resolve();
+  const task = previous.catch(() => {}).then(async () => {
+    const now = Date.now();
+    const current = pruneNetworkDiagnostics(await readNetworkDiagnosticsList(tabId), now);
+    const updated = update(current.slice(), now) || [];
+    const next = pruneNetworkDiagnostics(updated, now).slice(-NETWORK_DIAGNOSTICS_MAX_PER_TAB);
+    await writeNetworkDiagnosticsList(tabId, next);
+    return next;
+  });
+  const queued = task.catch(() => {});
+  networkDiagnosticsQueueByTab.set(tabId, queued);
+  queued.finally(() => {
+    if (networkDiagnosticsQueueByTab.get(tabId) === queued) networkDiagnosticsQueueByTab.delete(tabId);
+  });
+  return task;
+}
+
+function recordNetworkDiagnostic(tabId, entry) {
+  if (typeof tabId !== "number" || tabId < 0) return;
+  const now = Date.now();
+  const diagnostic = {
+    message: requireString(entry.message).slice(0, 300),
+    url: AgentSnapIssues.redactUrl(requireString(entry.url)).slice(0, 2000),
+    source: "",
+    line: 0,
+    column: 0,
+    method: requireString(entry.method).slice(0, 16),
+    status: Math.max(0, Math.min(999, sanitizeNumber(entry.status))),
+    timestamp: now
+  };
+  queueNetworkDiagnosticsUpdate(tabId, (list) => {
+    list.push(diagnostic);
+    return list;
+  }).catch((error) => {
+    console.warn("AgentSnap network diagnostic could not be recorded", error && error.message ? error.message : error);
+  });
+}
+
+async function clearNetworkDiagnostics(tabId) {
+  try {
+    await queueNetworkDiagnosticsUpdate(tabId, () => []);
+  } catch (_error) {
+  }
+}
+
+async function networkDiagnosticsForTab(tabId) {
+  const list = await queueNetworkDiagnosticsUpdate(tabId, (current) => current);
+  return { network: list };
+}
+
+if (browser.webRequest) {
+  browser.webRequest.onBeforeRequest.addListener(
+    (details) => {
+      if (details.type === "main_frame" && details.frameId === 0) {
+        clearNetworkDiagnostics(details.tabId);
+      }
+    },
+    { urls: ["<all_urls>"] }
+  );
+  browser.webRequest.onCompleted.addListener(
+    (details) => {
+      if (details.statusCode >= 400) {
+        recordNetworkDiagnostic(details.tabId, {
+          message: `HTTP ${details.statusCode}`,
+          url: details.url,
+          method: details.method,
+          status: details.statusCode
+        });
+      }
+    },
+    { urls: ["<all_urls>"] }
+  );
+  browser.webRequest.onErrorOccurred.addListener(
+    (details) => {
+      if (!details.error || AgentSnapPlatform.isIgnoredWebRequestError(details.error)) return;
+      recordNetworkDiagnostic(details.tabId, {
+        message: `Request failed: ${details.error}`,
+        url: details.url,
+        method: details.method,
+        status: 0
+      });
+    },
+    { urls: ["<all_urls>"] }
+  );
+}
+
+browser.tabs.onRemoved.addListener((tabId) => {
+  clearNetworkDiagnostics(tabId);
+});
+
+function fallbackBrowserInfo() {
+  const navigatorRef = typeof navigator !== "undefined" ? navigator : null;
+  return AgentSnapPlatform.detectBrowserFromUserAgent(
+    navigatorRef ? navigatorRef.userAgent : "",
+    navigatorRef ? navigatorRef.userAgentData : null
+  );
+}
+
+const browserInfoPromise = (async () => {
+  if (browser.runtime.getBrowserInfo) {
+    try {
+      const info = await browser.runtime.getBrowserInfo();
+      if (info) return info;
+    } catch (_error) {
+    }
+  }
+  return fallbackBrowserInfo();
+})();
+
+async function applyBrowserInfo(environment) {
+  if (!environment) return environment;
+  const info = await browserInfoPromise;
+  if (info) {
+    if (!environment.browserName) environment.browserName = requireString(info.name).slice(0, 100);
+    if (!environment.browserVersion) environment.browserVersion = requireString(info.version).slice(0, 100);
+  }
+  return environment;
 }
 
 async function loadState() {
@@ -207,10 +490,10 @@ async function getActiveTab() {
   const tabs = await browser.tabs.query({ active: true, currentWindow: true });
   if (!tabs || !tabs[0]) throw new Error("No active tab found");
   const activeTab = tabs[0];
-  if (!activeTab.url || !activeTab.url.startsWith("moz-extension://")) return activeTab;
+  if (!activeTab.url || !AgentSnapPlatform.isExtensionPageUrl(activeTab.url)) return activeTab;
 
   const windowTabs = await browser.tabs.query({ currentWindow: true });
-  const pageTab = windowTabs.find((tab) => tab.url && !tab.url.startsWith("moz-extension://"));
+  const pageTab = windowTabs.find((tab) => tab.url && !AgentSnapPlatform.isExtensionPageUrl(tab.url));
   return pageTab || activeTab;
 }
 
@@ -241,14 +524,25 @@ async function setDockHidden(hidden) {
 }
 
 async function injectContentScript(tabId) {
-  if (!browser.scripting) throw new Error("Firefox scripting API is unavailable");
+  if (!browser.scripting) throw new Error("Browser scripting API is unavailable");
   await browser.scripting.insertCSS({
     target: { tabId },
     files: ["content/content.css"]
   });
   await browser.scripting.executeScript({
     target: { tabId },
-    files: ["content/content.js"]
+    files: ["content/diagnostics-page.js"],
+    world: "MAIN"
+  });
+  await browser.scripting.executeScript({
+    target: { tabId },
+    files: ["content/diagnostics.js"],
+    world: "ISOLATED"
+  });
+  await browser.scripting.executeScript({
+    target: { tabId },
+    files: ["shared/selectors.js", "shared/screenshot.js", "content/content.js"],
+    world: "ISOLATED"
   });
 }
 
@@ -263,43 +557,10 @@ async function startCapture(mode, entryId, projectId) {
       await injectContentScript(tab.id);
       await sendStartCaptureMessage(tab.id, captureMode, entryId, projectId);
     } catch (secondError) {
-      throw new Error(`Could not start capture on this page. Reload the tab and try again; Firefox internal pages are not supported. (${secondError.message || firstError.message})`);
+      throw new Error(`Could not start capture on this page. Reload the tab and try again; browser internal pages are not supported. (${secondError.message || firstError.message})`);
     }
   }
   return { started: true, mode: captureMode };
-}
-
-function loadImageFromDataUrl(dataUrl) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("Could not decode captured screenshot"));
-    image.src = dataUrl;
-  });
-}
-
-function cropBounds(rect, viewport, imageWidth, imageHeight) {
-  const scaleX = imageWidth / Math.max(1, viewport.width);
-  const scaleY = imageHeight / Math.max(1, viewport.height);
-  const startX = Math.max(0, Math.floor(rect.x * scaleX));
-  const startY = Math.max(0, Math.floor(rect.y * scaleY));
-  const endX = Math.min(imageWidth, Math.ceil((rect.x + rect.width) * scaleX));
-  const endY = Math.min(imageHeight, Math.ceil((rect.y + rect.height) * scaleY));
-  const width = endX - startX;
-  const height = endY - startY;
-  if (width < 1 || height < 1) throw new Error("Capture rectangle is outside the visible viewport");
-  return { x: startX, y: startY, width, height };
-}
-
-async function cropScreenshot(dataUrl, rect, viewport) {
-  const image = await loadImageFromDataUrl(dataUrl);
-  const crop = cropBounds(rect, viewport, image.naturalWidth || image.width, image.naturalHeight || image.height);
-  const canvas = document.createElement("canvas");
-  canvas.width = crop.width;
-  canvas.height = crop.height;
-  const context = canvas.getContext("2d");
-  context.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, crop.width, crop.height);
-  return canvas.toDataURL("image/png");
 }
 
 async function captureScreenshot(sender, payload) {
@@ -307,15 +568,14 @@ async function captureScreenshot(sender, payload) {
   if (!sender.tab || typeof sender.tab.windowId !== "number") {
     throw new Error("Capture did not come from a browser tab");
   }
-  const dataUrl = await browser.tabs.captureVisibleTab(sender.tab.windowId, { format: "png" });
-  return cropScreenshot(dataUrl, payload.screenshotRect, payload.viewport);
+  return browser.tabs.captureVisibleTab(sender.tab.windowId, { format: "png" });
 }
 
 async function captureScreenshotForMessage(payload, sender) {
   const request = sanitizeScreenshotRequest(payload);
-  const screenshotDataUrl = await captureScreenshot(sender, request);
-  if (!screenshotDataUrl) throw new Error("Screenshot capture returned no image");
-  return { screenshotDataUrl };
+  const rawScreenshotDataUrl = await captureScreenshot(sender, request);
+  if (!rawScreenshotDataUrl) throw new Error("Screenshot capture returned no image");
+  return { rawScreenshotDataUrl };
 }
 
 function nextEntryNumber(entries) {
@@ -345,6 +605,8 @@ function prepareCaptureForStorage(capture, entryNumber, captureIndex, note) {
     rect: capture.rect,
     viewport: capture.viewport,
     element: capture.element,
+    environment: capture.environment,
+    diagnostics: capture.diagnostics,
     assetPath: screenshotDataUrl ? makeAssetPath(entryNumber, captureIndex, note) : null,
     screenshotError: capture.screenshotError || null
   };
@@ -372,6 +634,7 @@ async function saveCapture(payload) {
   if (!project) throw new Error("Create or select a project before capturing");
 
   const issue = sanitizeIssuePayload(payload);
+  await Promise.all(issue.captures.map((capture) => applyBrowserInfo(capture.environment)));
   const number = nextEntryNumber(project.entries || []);
   const prepared = issue.captures.map((capture, index) => prepareCaptureForStorage(capture, number, index, issue.note));
   const now = new Date().toISOString();
@@ -390,6 +653,7 @@ async function saveCapture(payload) {
   state.projects[project.id] = project;
   await storeScreenshots(prepared);
   await saveState(state);
+  maybeAutoSendIssue(project.id, entry.id);
   return { entry: entrySummary(entry), project: projectSummary(project) };
 }
 
@@ -401,6 +665,7 @@ async function addCaptureToEntry(projectId, entryId, payload) {
   if (!entry) throw new Error("Issue not found");
 
   const capturePayload = sanitizeCaptureItem(payload);
+  await applyBrowserInfo(capturePayload.environment);
   const prepared = prepareCaptureForStorage(capturePayload, entry.number, entry.captures.length, entry.note);
   entry.captures.push(prepared.capture);
   entry.updatedAt = new Date().toISOString();
@@ -408,6 +673,7 @@ async function addCaptureToEntry(projectId, entryId, payload) {
   state.projects[project.id] = project;
   await storeScreenshots([prepared]);
   await saveState(state);
+  maybeAutoSendIssue(project.id, entry.id);
   return { entry: entrySummary(entry), project: projectSummary(project) };
 }
 
@@ -495,10 +761,26 @@ async function exportProject(projectId) {
   const projectSlug = AgentSnapMarkdown.slugify(project.slug || project.name, "agentsnap-project");
   const rootFolder = `${projectSlug}-agent-snap`;
   const markdown = AgentSnapMarkdown.buildIssueReport(project);
+  const exportedAt = new Date().toISOString();
   const files = [
+    {
+      name: `${rootFolder}/FIX_PROCESS.md`,
+      data: AgentSnapMarkdown.buildFixProcess(project, exportedAt),
+      modified: exportedAt
+    },
     {
       name: `${rootFolder}/ISSUES.md`,
       data: markdown,
+      modified: project.updatedAt || project.createdAt
+    },
+    {
+      name: `${rootFolder}/issues.json`,
+      data: AgentSnapIssues.serializeIssuesJson(project, exportedAt),
+      modified: project.updatedAt || project.createdAt
+    },
+    {
+      name: `${rootFolder}/AGENT_PROMPT.md`,
+      data: AgentSnapMarkdown.buildAgentPrompt(project, AgentSnapIssues.SCHEMA_VERSION),
       modified: project.updatedAt || project.createdAt
     }
   ];
@@ -519,17 +801,31 @@ async function exportProject(projectId) {
   }
 
   const zipBlob = await AgentSnapZip.createZipBlob(files);
-  const objectUrl = URL.createObjectURL(zipBlob);
   const filename = `${projectSlug}-agent-snap.zip`;
+  let objectUrl = null;
+  let downloadUrl;
+  if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+    objectUrl = URL.createObjectURL(zipBlob);
+    downloadUrl = objectUrl;
+  } else if (typeof FileReader !== "undefined") {
+    downloadUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("Could not encode export zip for download"));
+      reader.readAsDataURL(zipBlob);
+    });
+  } else {
+    throw new Error("This browser cannot create a downloadable export URL");
+  }
   try {
     const downloadId = await browser.downloads.download({
-      url: objectUrl,
+      url: downloadUrl,
       filename,
       saveAs: false
     });
     return { downloadId, filename };
   } finally {
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    if (objectUrl) setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
   }
 }
 
@@ -537,6 +833,203 @@ async function exportActiveProject() {
   const state = await loadState();
   if (!state.activeProjectId) throw new Error("No active project to export");
   return exportProject(state.activeProjectId);
+}
+
+async function projectMarkdownForMessage(projectId) {
+  const state = await loadState();
+  const project = state.projects[projectId];
+  if (!project) throw new Error("Project not found");
+  return { markdown: AgentSnapMarkdown.buildIssueReport(project) };
+}
+
+async function issueMarkdownForMessage(projectId, entryId) {
+  const state = await loadState();
+  const project = state.projects[projectId];
+  if (!project) throw new Error("Project not found");
+  const entry = (project.entries || []).find((item) => item.id === entryId);
+  if (!entry) throw new Error("Issue not found");
+  const singleIssueView = { ...project, entries: [entry] };
+  return { markdown: AgentSnapMarkdown.buildIssueReport(singleIssueView) };
+}
+
+async function projectJsonForMessage(projectId) {
+  const state = await loadState();
+  const project = state.projects[projectId];
+  if (!project) throw new Error("Project not found");
+  return { json: AgentSnapIssues.serializeIssuesJson(project, new Date().toISOString()) };
+}
+
+function normalizeBridgeUrl(value) {
+  const text = requireString(value).trim();
+  if (!text) throw new Error("Bridge URL is required");
+  let url;
+  try {
+    url = new URL(text);
+  } catch (_error) {
+    throw new Error("Bridge URL is not valid");
+  }
+  const hostname = url.hostname.toLowerCase();
+  if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "::1", "[::1]"].includes(hostname)) {
+    throw new Error("Bridge URL must use http on 127.0.0.1, localhost, or ::1");
+  }
+  if (url.username || url.password) throw new Error("Bridge URL must not contain credentials");
+  if (url.pathname !== "/" || url.search || url.hash) throw new Error("Bridge URL must be the bridge origin only");
+  return url.origin;
+}
+
+function normalizeBridgeToken(value) {
+  const token = requireString(value).trim();
+  if (token.length < 16 || token.length > 256 || /\s/.test(token)) {
+    throw new Error("Bridge token must be 16 to 256 characters with no whitespace");
+  }
+  return token;
+}
+
+async function getAgentInboxSettings() {
+  const stored = await browser.storage.local.get([
+    AGENT_INBOX_KEYS.url,
+    AGENT_INBOX_KEYS.token,
+    AGENT_INBOX_KEYS.autoSend
+  ]);
+  const url = requireString(stored[AGENT_INBOX_KEYS.url]).trim();
+  const token = requireString(stored[AGENT_INBOX_KEYS.token]).trim();
+  return {
+    agentInboxUrl: url,
+    agentInboxToken: token,
+    agentInboxAutoSend: Boolean(stored[AGENT_INBOX_KEYS.autoSend]),
+    configured: Boolean(url && token)
+  };
+}
+
+async function saveAgentInboxSettings(payload) {
+  const rawUrl = requireString(payload && payload.agentInboxUrl).trim();
+  const rawToken = requireString(payload && payload.agentInboxToken).trim();
+  const autoSend = Boolean(payload && payload.agentInboxAutoSend);
+  if (!rawUrl && !rawToken) {
+    await browser.storage.local.set({
+      [AGENT_INBOX_KEYS.url]: "",
+      [AGENT_INBOX_KEYS.token]: "",
+      [AGENT_INBOX_KEYS.autoSend]: false
+    });
+    return { configured: false, agentInboxAutoSend: false };
+  }
+  const normalizedUrl = normalizeBridgeUrl(rawUrl);
+  const normalizedToken = normalizeBridgeToken(rawToken);
+  await browser.storage.local.set({
+    [AGENT_INBOX_KEYS.url]: normalizedUrl,
+    [AGENT_INBOX_KEYS.token]: normalizedToken,
+    [AGENT_INBOX_KEYS.autoSend]: autoSend
+  });
+  return { configured: true, agentInboxAutoSend: autoSend };
+}
+
+function agentProjectMetadata(project) {
+  return {
+    id: requireString(project.id),
+    name: requireString(project.name),
+    slug: requireString(project.slug)
+  };
+}
+
+async function buildAgentInboxPayload(project, entry) {
+  const scopedProject = entry ? { ...project, entries: [entry] } : project;
+  const exportedAt = new Date().toISOString();
+  const entries = scopedProject.entries || [];
+  const files = [
+    { path: "FIX_PROCESS.md", text: AgentSnapMarkdown.buildFixProcess(scopedProject, exportedAt) },
+    { path: "ISSUES.md", text: AgentSnapMarkdown.buildIssueReport(scopedProject) },
+    { path: "issues.json", text: AgentSnapIssues.serializeIssuesJson(scopedProject, exportedAt) },
+    { path: "AGENT_PROMPT.md", text: AgentSnapMarkdown.buildAgentPrompt(scopedProject, AgentSnapIssues.SCHEMA_VERSION) }
+  ];
+
+  const capturesWithAssets = entries.flatMap((item) => item.captures || []).filter((capture) => capture.assetPath);
+  const screenshotKeys = capturesWithAssets.map((capture) => screenshotKey(capture.id));
+  const screenshots = screenshotKeys.length > 0 ? await browser.storage.local.get(screenshotKeys) : {};
+  for (const capture of capturesWithAssets) {
+    const screenshotDataUrl = screenshots[screenshotKey(capture.id)];
+    if (screenshotDataUrl) files.push({ path: capture.assetPath, dataUrl: screenshotDataUrl });
+  }
+
+  const issueCount = entries.length;
+  const firstCapture = entry && entry.captures && entry.captures[0] ? entry.captures[0] : null;
+  return {
+    type: entry ? "agentsnap.issue.created" : "agentsnap.project.sent",
+    project: agentProjectMetadata(project),
+    issue: entry ? { id: entry.id, number: entry.number } : undefined,
+    capture: firstCapture ? { id: firstCapture.id, type: firstCapture.type } : undefined,
+    summary: entry
+      ? `Issue #${entry.number} from '${project.name}' sent to agent inbox`
+      : `Project '${project.name}' sent to agent inbox (${issueCount} issue${issueCount === 1 ? "" : "s"})`,
+    files
+  };
+}
+
+async function postAgentPayload(settings, payload) {
+  if (!settings.configured) {
+    throw new Error("Configure the AgentSnap bridge URL and token before sending to an agent");
+  }
+  let response;
+  try {
+    response = await fetch(`${settings.agentInboxUrl}/v1/payloads`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${settings.agentInboxToken}`
+      },
+      body: JSON.stringify(payload)
+    });
+  } catch (_error) {
+    throw new Error(`Could not reach the AgentSnap bridge at ${settings.agentInboxUrl}. Start the bridge and try again.`);
+  }
+
+  const text = await response.text();
+  let body = {};
+  try {
+    body = text ? JSON.parse(text) : {};
+  } catch (_error) {
+    body = {};
+  }
+  if (!response.ok) {
+    const detail = body && body.error ? body.error : `HTTP ${response.status}`;
+    throw new Error(`AgentSnap bridge rejected the payload: ${detail}`);
+  }
+  return body;
+}
+
+async function sendAgentPayloadForProject(projectId, entryId = null) {
+  const [state, settings] = await Promise.all([loadState(), getAgentInboxSettings()]);
+  const project = state.projects[projectId];
+  if (!project) throw new Error("Project not found");
+  const entry = entryId ? (project.entries || []).find((item) => item.id === entryId) : null;
+  if (entryId && !entry) throw new Error("Issue not found");
+  const payload = await buildAgentInboxPayload(project, entry);
+  const result = await postAgentPayload(settings, payload);
+  return {
+    eventId: result.eventId || "",
+    payloadId: result.payloadId || "",
+    payloadPath: result.payloadPath || "",
+    filesWritten: Number(result.filesWritten) || 0,
+    warnings: Array.isArray(result.warnings) ? result.warnings : [],
+    summary: payload.summary
+  };
+}
+
+async function sendProjectToAgent(projectId) {
+  return sendAgentPayloadForProject(projectId);
+}
+
+async function sendIssueToAgent(projectId, entryId) {
+  return sendAgentPayloadForProject(projectId, entryId);
+}
+
+async function maybeAutoSendIssue(projectId, entryId) {
+  try {
+    const settings = await getAgentInboxSettings();
+    if (!settings.agentInboxAutoSend || !settings.configured) return;
+    await sendIssueToAgent(projectId, entryId);
+  } catch (error) {
+    console.warn("AgentSnap auto-send failed", error && error.message ? error.message : error);
+  }
 }
 
 async function handleMessage(message, sender) {
@@ -557,6 +1050,8 @@ async function handleMessage(message, sender) {
       return startCapture(message.mode, message.entryId, message.projectId);
     case "agentsnap:capture-screenshot":
       return captureScreenshotForMessage(message.payload, sender);
+    case "agentsnap:get-network-diagnostics":
+      return networkDiagnosticsForTab(sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : -1);
     case "agentsnap:save-capture":
       return saveCapture(message.payload);
     case "agentsnap:add-capture":
@@ -565,6 +1060,20 @@ async function handleMessage(message, sender) {
       return updateEntryNote(message.projectId, message.entryId, message.note);
     case "agentsnap:export-project":
       return exportProject(message.projectId);
+    case "agentsnap:get-project-markdown":
+      return projectMarkdownForMessage(message.projectId);
+    case "agentsnap:get-issue-markdown":
+      return issueMarkdownForMessage(message.projectId, message.entryId);
+    case "agentsnap:get-project-json":
+      return projectJsonForMessage(message.projectId);
+    case "agentsnap:get-agent-inbox-settings":
+      return getAgentInboxSettings();
+    case "agentsnap:save-agent-inbox-settings":
+      return saveAgentInboxSettings(message);
+    case "agentsnap:send-project-to-agent":
+      return sendProjectToAgent(message.projectId);
+    case "agentsnap:send-issue-to-agent":
+      return sendIssueToAgent(message.projectId, message.entryId);
     case "agentsnap:export-active-project":
       return exportActiveProject();
     default:
@@ -581,3 +1090,4 @@ browser.runtime.onMessage.addListener((message, sender) => {
     (error) => ({ ok: false, error: error.message || String(error) })
   );
 });
+

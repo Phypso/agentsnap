@@ -1,5 +1,6 @@
 node_modules/
 .venv/
+.env
 test-artifacts/
 dist/
 dist-signed/
@@ -8,5 +9,12 @@ __pycache__/
 *.zip
 .DS_Store
 plans/
+plans/completed/
+store/
+tests/fixtures/chromium-test-key.txt
+
 web-ext-artifacts/
 *.xpi
+
+# local asset-generation tooling, maintainer notes, and test outputs
+asset_maker/

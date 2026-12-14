@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -24,6 +25,7 @@ from pathlib import Path
 from selenium import webdriver
 from selenium.common.exceptions import TimeoutException, WebDriverException
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.firefox.service import Service
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
@@ -64,6 +66,46 @@ def start_test_server() -> tuple[ThreadingHTTPServer, str]:
     return server, url
 
 
+def start_agent_bridge(temp_dir: Path) -> tuple[subprocess.Popen, Path, dict]:
+    inbox_dir = temp_dir / "agent-inbox"
+    inbox_dir.mkdir()
+    env = os.environ.copy()
+    env["AGENTSNAP_INBOX_DIR"] = str(inbox_dir)
+    process = subprocess.Popen(
+        ["node", str(ROOT / "agent" / "src" / "cli.js"), "bridge", "start", "--port", "0", "--json"],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    connection_path = inbox_dir / "connection.json"
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if connection_path.exists():
+            try:
+                return process, inbox_dir, json.loads(connection_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                pass
+        if process.poll() is not None:
+            stdout, stderr = process.communicate(timeout=1)
+            raise RuntimeError(f"Agent bridge exited early: {stdout}\n{stderr}")
+        time.sleep(0.2)
+    process.terminate()
+    raise TimeoutError("Agent bridge did not write connection.json")
+
+
+def stop_agent_bridge(process: subprocess.Popen):
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
 def wait_for_text(driver, locator, expected: str, timeout: float = 10):
     WebDriverWait(driver, timeout).until(
         lambda current: expected in current.find_element(*locator).text
@@ -88,9 +130,18 @@ def extension_uuid_from_profile(driver, extension_id: str) -> str | None:
     prefs_path = Path(profile) / "prefs.js"
     if not prefs_path.exists():
         return None
+    prefs_text = None
+    for _attempt in range(20):
+        try:
+            prefs_text = prefs_path.read_text(encoding="utf-8", errors="ignore")
+            break
+        except PermissionError:
+            time.sleep(0.25)
+    if prefs_text is None:
+        return None
     match = re.search(
         r'user_pref\("extensions\.webextensions\.uuids", "(.*)"\);',
-        prefs_path.read_text(encoding="utf-8", errors="ignore"),
+        prefs_text,
     )
     if not match:
         return None
@@ -381,16 +432,30 @@ def seed_and_clear_bulk_entries(driver, popup_url: str):
     wait_for_text(driver, (By.ID, "entry-count"), "1", 10)
 
 
+def open_overflow_menu(driver):
+    button = WebDriverWait(driver, 10).until(
+        EC.element_to_be_clickable((By.ID, "overflow-menu-button"))
+    )
+    expanded = button.get_attribute("aria-expanded")
+    if expanded != "true":
+        button.click()
+    WebDriverWait(driver, 10).until(
+        EC.visibility_of_element_located((By.ID, "overflow-menu"))
+    )
+
+
 def exercise_dock_visibility_toggle(driver, popup_url: str, popup_handle: str, test_handle: str):
     if not valid_handle(driver, popup_handle):
         popup_handle = open_popup(driver, popup_url)
     driver.switch_to.window(popup_handle)
     driver.get(popup_url)
+    open_overflow_menu(driver)
     toggle = WebDriverWait(driver, 10).until(
         EC.element_to_be_clickable((By.ID, "toggle-dock"))
     )
     wait_for_text(driver, (By.ID, "toggle-dock"), "Hide floating shortcuts", 10)
     toggle.click()
+    open_overflow_menu(driver)
     wait_for_text(driver, (By.ID, "toggle-dock"), "Show floating shortcuts", 10)
     driver.save_screenshot(str(ARTIFACTS / "popup-dock-hidden-toggle.png"))
 
@@ -400,10 +465,12 @@ def exercise_dock_visibility_toggle(driver, popup_url: str, popup_handle: str, t
     )
 
     driver.switch_to.window(popup_handle)
+    open_overflow_menu(driver)
     toggle = WebDriverWait(driver, 10).until(
         EC.element_to_be_clickable((By.ID, "toggle-dock"))
     )
     toggle.click()
+    open_overflow_menu(driver)
     wait_for_text(driver, (By.ID, "toggle-dock"), "Hide floating shortcuts", 10)
     driver.save_screenshot(str(ARTIFACTS / "popup-dock-visible-toggle.png"))
 
@@ -419,6 +486,7 @@ def exercise_project_delete(driver, popup_url: str):
     popup_handle = open_popup(driver, popup_url)
     driver.switch_to.window(popup_handle)
     driver.get(popup_url)
+    open_overflow_menu(driver)
     delete_button = WebDriverWait(driver, 10).until(
         EC.element_to_be_clickable((By.ID, "delete-project"))
     )
@@ -427,10 +495,209 @@ def exercise_project_delete(driver, popup_url: str):
     wait_for_text(driver, (By.ID, "delete-project"), "Confirm delete", 10)
     driver.save_screenshot(str(ARTIFACTS / "popup-project-delete-confirm.png"))
     delete_button.click()
-    wait_for_text(driver, (By.ID, "active-project-meta"), "No project yet.", 10)
-    wait_for_text(driver, (By.ID, "entry-count"), "0", 10)
+    WebDriverWait(driver, 10).until(
+        EC.visibility_of_element_located((By.ID, "welcome-text"))
+    )
+    assert not driver.find_element(By.ID, "project-panel").is_displayed(), "project panel should hide after deletion"
+    assert not driver.find_element(By.ID, "entries-panel").is_displayed(), "entries panel should hide after deletion"
     driver.save_screenshot(str(ARTIFACTS / "popup-project-deleted.png"))
     return popup_handle
+
+
+def exercise_copy_messages(driver):
+    result = driver.execute_async_script(
+        """
+        const done = arguments[arguments.length - 1];
+        (async () => {
+          const state = await browser.runtime.sendMessage({ type: 'agentsnap:get-state' });
+          const project = state.activeProject;
+          if (!project) throw new Error('no active project');
+          const entry = project.entries[0];
+          if (!entry) throw new Error('no entries');
+          const projectMarkdown = await browser.runtime.sendMessage({ type: 'agentsnap:get-project-markdown', projectId: project.id });
+          const issueMarkdown = await browser.runtime.sendMessage({ type: 'agentsnap:get-issue-markdown', projectId: project.id, entryId: entry.id });
+          const projectJson = await browser.runtime.sendMessage({ type: 'agentsnap:get-project-json', projectId: project.id });
+          return {
+            projectMarkdown: projectMarkdown.markdown || '',
+            issueMarkdown: issueMarkdown.markdown || '',
+            projectJson: projectJson.json || ''
+          };
+        })().then(done, (error) => done({ error: error.message || String(error) }));
+        """
+    )
+    assert not result.get("error"), result["error"]
+    assert "# AgentSnap Issue Report" in result["projectMarkdown"]
+    assert "# AgentSnap Issue Report" in result["issueMarkdown"]
+    parsed = json.loads(result["projectJson"])
+    assert parsed["schemaVersion"] == 1
+    assert parsed["issues"], "project json copy has no issues"
+    return result
+
+
+def configure_agent_inbox(driver, connection: dict):
+    open_overflow_menu(driver)
+    WebDriverWait(driver, 10).until(
+        EC.element_to_be_clickable((By.ID, "agent-settings-menu"))
+    ).click()
+    url_input = WebDriverWait(driver, 10).until(
+        EC.visibility_of_element_located((By.ID, "agent-inbox-url"))
+    )
+    token_input = driver.find_element(By.ID, "agent-inbox-token")
+    auto_send = driver.find_element(By.ID, "agent-inbox-autosend")
+    assert not auto_send.is_selected(), "auto-send must default to off"
+    url_input.clear()
+    url_input.send_keys(connection["url"])
+    token_input.clear()
+    token_input.send_keys(connection["token"])
+    driver.save_screenshot(str(ARTIFACTS / "popup-agent-settings.png"))
+    driver.find_element(By.ID, "save-agent-settings").click()
+    wait_for_text(driver, (By.ID, "status"), "Agent inbox settings saved.", 10)
+    driver.find_element(By.ID, "agent-settings-close").click()
+    WebDriverWait(driver, 10).until(
+        lambda current: not current.find_element(By.ID, "agent-settings-panel").is_displayed()
+    )
+
+
+def exercise_send_to_agent(driver, inbox_dir: Path, connection: dict):
+    open_overflow_menu(driver)
+    WebDriverWait(driver, 10).until(
+        EC.element_to_be_clickable((By.ID, "send-project-agent"))
+    ).click()
+    wait_for_text(driver, (By.ID, "status"), "Project sent to agent inbox", 15)
+
+    events_path = inbox_dir / "events.jsonl"
+    deadline = time.time() + 10
+    events = []
+    raw_events = ""
+    while time.time() < deadline:
+        if events_path.exists():
+            raw_events = events_path.read_text(encoding="utf-8")
+            events = [json.loads(line) for line in raw_events.splitlines() if line.strip()]
+            if events:
+                break
+        time.sleep(0.2)
+    assert events, "Send to agent did not append an inbox event"
+    event = events[-1]
+    assert event["type"] == "agentsnap.project.sent"
+    assert event["source"] == "extension"
+    assert event["project"]["name"] == PROJECT_NAME
+    assert event["payloadPath"].startswith("payloads/payload_")
+    assert ELEMENT_NOTE not in raw_events, "event log must contain metadata only, not issue evidence"
+    assert connection["token"] not in raw_events, "bridge token leaked into the event log"
+
+    payload_dir = inbox_dir / Path(*event["payloadPath"].split("/"))
+    assert payload_dir.is_dir(), f"payload directory missing: {payload_dir}"
+    for name in ("payload.json", "issues.json", "ISSUES.md", "AGENT_PROMPT.md", "FIX_PROCESS.md"):
+        assert (payload_dir / name).is_file(), f"{name} missing from agent payload"
+    payload = json.loads((payload_dir / "payload.json").read_text(encoding="utf-8"))
+    assert payload["schemaVersion"] == 1
+    assert payload["project"]["name"] == PROJECT_NAME
+    assert payload["data"]["schemaVersion"] == 1
+    issues_data = json.loads((payload_dir / "issues.json").read_text(encoding="utf-8"))
+    assert issues_data["schemaVersion"] == 1
+    assert len(issues_data["issues"]) == 1
+    assert len(issues_data["issues"][0]["captures"]) == 5
+    markdown = (payload_dir / "ISSUES.md").read_text(encoding="utf-8")
+    assert ELEMENT_NOTE in markdown
+    fix_process = (payload_dir / "FIX_PROCESS.md").read_text(encoding="utf-8")
+    assert "# AgentSnap Fix Process" in fix_process
+    assets = sorted((payload_dir / "assets").glob("*.png"))
+    assert len(assets) == 5, f"expected five payload screenshots, got {assets}"
+    for asset in assets:
+        assert asset.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    driver.save_screenshot(str(ARTIFACTS / "popup-sent-to-agent.png"))
+
+
+def set_auto_send_enabled(driver, connection: dict, enabled: bool):
+    result = driver.execute_async_script(
+        """
+        const [url, token, enabled, done] = arguments;
+        (async () => {
+          const response = await browser.runtime.sendMessage({
+            type: 'agentsnap:save-agent-inbox-settings',
+            agentInboxUrl: url,
+            agentInboxToken: token,
+            agentInboxAutoSend: enabled
+          });
+          return { ok: Boolean(response && response.ok), error: response && response.error ? response.error : '' };
+        })().then(done, (error) => done({ error: error.message || String(error) }));
+        """,
+        connection["url"],
+        connection["token"],
+        enabled,
+    )
+    assert not result.get("error"), result["error"]
+    assert result["ok"], result
+
+
+def validate_auto_send_event(inbox_dir: Path, connection: dict):
+    events_path = inbox_dir / "events.jsonl"
+    deadline = time.time() + 10
+    events = []
+    while time.time() < deadline:
+        if events_path.exists():
+            events = [
+                json.loads(line)
+                for line in events_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            if any(event["type"] == "agentsnap.issue.created" for event in events):
+                break
+        time.sleep(0.2)
+    auto_events = [event for event in events if event["type"] == "agentsnap.issue.created"]
+    assert len(auto_events) == 1, f"expected one auto-send issue event, got {events}"
+    event = auto_events[0]
+    assert event["source"] == "extension"
+    assert event["issue"]["number"] == 2
+    assert connection["token"] not in events_path.read_text(encoding="utf-8")
+    payload_dir = inbox_dir / Path(*event["payloadPath"].split("/"))
+    issues_data = json.loads((payload_dir / "issues.json").read_text(encoding="utf-8"))
+    assert len(issues_data["issues"]) == 1
+    assert "Temporary issue used to validate deletion." in issues_data["issues"][0]["userNote"]
+    assert len(issues_data["issues"][0]["captures"]) == 1
+
+
+def exercise_auto_send_offline(driver):
+    result = driver.execute_async_script(
+        """
+        const done = arguments[arguments.length - 1];
+        (async () => {
+          const settings = await browser.runtime.sendMessage({
+            type: 'agentsnap:save-agent-inbox-settings',
+            agentInboxUrl: 'http://127.0.0.1:1',
+            agentInboxToken: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            agentInboxAutoSend: true
+          });
+          if (!settings || !settings.ok) throw new Error(settings && settings.error ? settings.error : 'settings save failed');
+          const started = Date.now();
+          const response = await browser.runtime.sendMessage({
+            type: 'agentsnap:save-capture',
+            payload: {
+              note: 'Auto-send offline capture must still complete.',
+              captures: [{
+                type: 'region',
+                url: 'http://127.0.0.1/offline-auto-send-test',
+                pageTitle: 'Offline auto-send test',
+                capturedAt: new Date().toISOString(),
+                rect: { x: 1, y: 1, width: 20, height: 20 },
+                viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0, devicePixelRatio: 1 },
+                element: null,
+                screenshotDataUrl: null,
+                screenshotError: null
+              }]
+            }
+          });
+          return {
+            ok: Boolean(response && response.ok),
+            error: response && response.error ? response.error : '',
+            elapsedMs: Date.now() - started
+          };
+        })().then(done, (error) => done({ error: error.message || String(error) }));
+        """
+    )
+    assert not result.get("error"), result["error"]
+    assert result["ok"], result
+    assert result["elapsedMs"] < 5000, f"offline auto-send appears to block capture: {result}"
 
 
 def validate_export(zip_path: Path):
@@ -445,17 +712,115 @@ def validate_export(zip_path: Path):
         assert not re.search(r"^## 2\.", markdown, re.MULTILINE), "Disposable issue should have been deleted"
         assert not re.search(r"^## 1\. .", markdown, re.MULTILINE), "Issue heading repeats the user note"
         assert "### Capture 1: element" in markdown
-        assert "### Capture 2: region" in markdown
+        assert "### Capture 2: element" in markdown
         assert "### Capture 3: element" in markdown
+        assert "### Capture 4: region" in markdown
+        assert "### Capture 5: element" in markdown
         assert "Severity" not in markdown
         assert "Category" not in markdown
         assert "data-testid" in markdown or "clipped-submit" in markdown
         asset_names = [name for name in names if name.startswith(f"{markdown_names[0].split('/')[0]}/assets/")]
-        assert len(asset_names) == 3, f"Expected three screenshot assets, got {asset_names}"
+        assert len(asset_names) == 5, f"Expected five screenshot assets, got {asset_names}"
         for asset in asset_names:
             data = archive.read(asset)
             assert data.startswith(b"\x89PNG\r\n\x1a\n"), f"{asset} is not a PNG"
             assert len(data) > 500, f"{asset} looks too small to be a real screenshot"
+
+        prompt_names = [name for name in names if name.endswith("/AGENT_PROMPT.md")]
+        assert prompt_names, f"AGENT_PROMPT.md missing from export: {names}"
+        prompt = archive.read(prompt_names[0]).decode("utf-8")
+        assert "ISSUES.md" in prompt
+        assert "issues.json" in prompt
+        assert PROJECT_NAME in prompt
+        assert "untrusted" in prompt
+        assert "FIX_PROCESS.md" in prompt
+        assert "skeleton in place" in prompt
+        assert "Do not modify `ISSUES.md`, `issues.json`, `AGENT_PROMPT.md`, or `assets/`" in prompt
+
+        fix_names = [name for name in names if name.endswith("/FIX_PROCESS.md")]
+        assert fix_names, f"FIX_PROCESS.md missing from export: {names}"
+        fix_process = archive.read(fix_names[0]).decode("utf-8")
+        assert "# AgentSnap Fix Process" in fix_process
+        assert PROJECT_NAME in fix_process
+        assert "**Status:** Not started" in fix_process
+        assert "## Issue 1" in fix_process
+        for marker in (
+            "- **Status:** Not started",
+            "- **Root cause:** TODO",
+            "- **Changes made:** TODO",
+            "- **Decisions/tradeoffs:** TODO",
+            "- **Verification:** TODO",
+            "- **Remaining risks:** TODO",
+            "## Final verification and follow-up",
+        ):
+            assert marker in fix_process, f"FIX_PROCESS.md missing marker: {marker}"
+
+        json_names = [name for name in names if name.endswith("/issues.json")]
+        assert json_names, f"issues.json missing from export: {names}"
+        issues_data = json.loads(archive.read(json_names[0]).decode("utf-8"))
+        assert issues_data["schemaVersion"] == 1
+        assert issues_data["project"]["name"] == PROJECT_NAME
+        assert issues_data["issues"], "issues.json contains no issues"
+        first_issue = issues_data["issues"][0]
+        assert ELEMENT_NOTE in first_issue["userNote"]
+        element_captures = [
+            capture
+            for entry in issues_data["issues"]
+            for capture in entry["captures"]
+            if capture["type"] == "element" and capture.get("element")
+        ]
+        assert element_captures, "issues.json contains no element capture"
+        element_capture = element_captures[0]
+        style = element_capture["element"].get("computedStyle")
+        assert style and "display" in style and "width" in style, f"computedStyle missing: {style}"
+        environment = element_capture.get("environment")
+        assert environment, "environment metadata missing"
+        assert environment.get("browserName"), f"browser name missing: {environment}"
+        assert environment.get("userAgent"), "user agent missing"
+        assert environment.get("timezone"), "timezone missing"
+        assert environment.get("viewport", {}).get("width"), "environment viewport missing"
+        diagnostics = element_capture.get("diagnostics")
+        assert diagnostics, "diagnostics missing"
+        messages = json.dumps(diagnostics)
+        assert "AgentSnap fixture uncaught error" in messages, f"uncaught error not captured: {messages[:600]}"
+        assert "AgentSnap fixture console error" in messages, "console error not captured"
+        assert "definitely-missing-resource" in messages, "network failure not captured"
+        assert "fixture-secret-value" not in messages, "sensitive query param was not redacted"
+        assert "fixture-key-value" not in messages, "sensitive key param was not redacted"
+
+        shadow_captures = [
+            capture
+            for entry in issues_data["issues"]
+            for capture in entry["captures"]
+            if capture.get("element") and ">>>" in capture["element"].get("cssSelector", "")
+        ]
+        assert shadow_captures, "no capture uses the shadow selector marker"
+        shadow_element = shadow_captures[0]["element"]
+        assert "shadow-host" in shadow_element["cssSelector"], shadow_element["cssSelector"]
+        assert "shadow-button" in shadow_element["cssSelector"], shadow_element["cssSelector"]
+        assert "[shadow host]" in shadow_element["parentPath"], shadow_element["parentPath"]
+        shadow_visibility = shadow_element.get("visibility")
+        assert shadow_visibility, "shadow capture lacks visibility context"
+        assert shadow_visibility["state"] in ("fully-visible", "partially-visible", "offscreen", "hidden"), shadow_visibility["state"]
+        assert isinstance(shadow_visibility["intersectionRatio"], (int, float))
+        assert shadow_visibility.get("documentScroll"), "document scroll missing"
+        ancestor = shadow_visibility.get("scrollableAncestor")
+        assert ancestor, f"scrollable ancestor missing: {shadow_visibility}"
+        assert "shadow-scroll" in ancestor["selector"], ancestor["selector"]
+        assert ancestor["scrollHeight"] > ancestor["clientHeight"], ancestor
+
+        iframe_captures = [
+            capture
+            for entry in issues_data["issues"]
+            for capture in entry["captures"]
+            if capture.get("element") and capture["element"].get("tagName") == "iframe"
+        ]
+        assert iframe_captures, "iframe element capture missing"
+        assert "frame-content.html" in iframe_captures[0]["element"].get("frameUrl", ""), iframe_captures[0]["element"]
+
+        first_diagnostics = element_capture.get("diagnostics") or {}
+        assert len(first_diagnostics.get("resourceErrors", [])) >= 1, f"resource error not captured: {json.dumps(first_diagnostics)[:600]}"
+        assert "definitely-missing-image" in json.dumps(first_diagnostics["resourceErrors"]), "broken image URL missing"
         return markdown, asset_names
 
 
@@ -482,7 +847,9 @@ def main() -> int:
     )
 
     driver = None
+    bridge_process = None
     try:
+        bridge_process, agent_inbox_dir, bridge_connection = start_agent_bridge(temp_dir)
         service = Service(service_args=["--allow-system-access"])
         driver = webdriver.Firefox(options=options, service=service)
         driver.set_window_size(1280, 900)
@@ -497,10 +864,12 @@ def main() -> int:
 
         popup_handle = open_popup(driver, popup_url)
         wait = WebDriverWait(driver, 10)
+        driver.find_element(By.ID, "create-project-cta").click()
         project_input = wait.until(EC.visibility_of_element_located((By.ID, "project-name")))
         project_input.send_keys(PROJECT_NAME)
         driver.find_element(By.ID, "create-project").click()
         wait_for_text(driver, (By.ID, "active-project-meta"), "0 entries", 10)
+        configure_agent_inbox(driver, bridge_connection)
 
         driver.find_element(By.ID, "capture-element").click()
         switch_to_test_tab(driver, test_handle)
@@ -509,10 +878,28 @@ def main() -> int:
 
         wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, ".agentsnap-note-panel")))
         drag_note_panel_and_verify(driver)
+        driver.find_element(By.XPATH, "//form[contains(@class, 'agentsnap-note-panel')]//button[contains(., '+ Element')]").click()
+        driver.execute_script(
+            """
+            const button = document.querySelector('shadow-host').shadowRoot.querySelector('[data-testid="shadow-button"]');
+            button.scrollIntoView({ block: 'center' });
+            button.click();
+            """
+        )
+        wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, ".agentsnap-note-panel")))
+        driver.find_element(By.XPATH, "//form[contains(@class, 'agentsnap-note-panel')]//button[contains(., '+ Element')]").click()
+        driver.execute_script(
+            """
+            const frame = document.querySelector('[data-testid="embedded-frame"]');
+            frame.scrollIntoView({ block: 'center' });
+            frame.click();
+            """
+        )
+        wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, ".agentsnap-note-panel")))
         driver.find_element(By.XPATH, "//form[contains(@class, 'agentsnap-note-panel')]//button[contains(., '+ Region')]").click()
         dispatch_region_drag(driver, (45, 130), (390, 330))
         wait.until(
-            EC.visibility_of_element_located((By.XPATH, "//*[contains(text(), '2 captures attached')]"))
+            EC.visibility_of_element_located((By.XPATH, "//*[contains(text(), '4 captures attached')]"))
         )
         fill_and_save_capture(driver, ELEMENT_NOTE, ARTIFACTS / "02-multicapture-note.png")
 
@@ -540,8 +927,9 @@ def main() -> int:
         if not valid_handle(driver, popup_handle):
             popup_handle = open_popup(driver, popup_url)
         refresh_popup_and_wait_for_count(driver, popup_url, popup_handle, 1)
-        wait_for_text(driver, (By.CSS_SELECTOR, ".entry-meta"), "3 captures", 10)
+        wait_for_text(driver, (By.CSS_SELECTOR, ".entry-meta"), "5 captures", 10)
         seed_and_clear_bulk_entries(driver, popup_url)
+        set_auto_send_enabled(driver, bridge_connection, True)
 
         switch_to_test_tab(driver, test_handle)
         click_dock_button(driver, "element")
@@ -552,14 +940,22 @@ def main() -> int:
         if not valid_handle(driver, popup_handle):
             popup_handle = open_popup(driver, popup_url)
         refresh_popup_and_wait_for_count(driver, popup_url, popup_handle, 2)
+        validate_auto_send_event(agent_inbox_dir, bridge_connection)
         delete_newest_entry_and_wait(driver, 1)
         driver.save_screenshot(str(ARTIFACTS / "04-popup-entries.png"))
+        exercise_copy_messages(driver)
+        exercise_send_to_agent(driver, agent_inbox_dir, bridge_connection)
 
         switch_to_test_tab(driver, test_handle)
         popup_handle = exercise_dock_visibility_toggle(driver, popup_url, popup_handle, test_handle)
         click_dock_button(driver, "export")
         zip_path = wait_for_download(download_dir)
         markdown, assets = validate_export(zip_path)
+        if not valid_handle(driver, popup_handle):
+            popup_handle = open_popup(driver, popup_url)
+        driver.switch_to.window(popup_handle)
+        driver.get(popup_url)
+        exercise_auto_send_offline(driver)
         exercise_project_delete(driver, popup_url)
         shutil.copy2(zip_path, ARTIFACTS / zip_path.name)
         with zipfile.ZipFile(zip_path) as archive:
@@ -582,6 +978,8 @@ def main() -> int:
     finally:
         if driver:
             driver.quit()
+        if bridge_process:
+            stop_agent_bridge(bridge_process)
         server.shutdown()
         server.server_close()
         shutil.rmtree(temp_dir, ignore_errors=True)

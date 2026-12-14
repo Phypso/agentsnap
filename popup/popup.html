@@ -9,36 +9,71 @@
   <body>
     <main class="popup-shell">
       <header class="header">
-        <div>
+        <div class="header-text">
           <h1>AgentSnap</h1>
           <p>Capture browser QA issues for an agent.</p>
         </div>
+        <div class="overflow-wrap" id="overflow-wrap" hidden>
+          <button id="overflow-menu-button" class="button button-secondary button-icon" type="button" aria-haspopup="true" aria-expanded="false" aria-label="More actions" title="More actions">⋯</button>
+          <div id="overflow-menu" class="overflow-menu" role="menu" hidden>
+            <button id="take-tour-menu" class="menu-item" type="button" role="menuitem">Take the tour</button>
+            <div class="menu-separator" role="separator"></div>
+            <button id="export-project" class="menu-item" type="button" role="menuitem">Export zip</button>
+            <button id="copy-project-markdown" class="menu-item" type="button" role="menuitem">Copy markdown</button>
+            <button id="copy-project-json" class="menu-item" type="button" role="menuitem">Copy issues.json</button>
+            <div class="menu-separator" role="separator"></div>
+            <button id="send-project-agent" class="menu-item" type="button" role="menuitem">Send to agent</button>
+            <button id="agent-settings-menu" class="menu-item" type="button" role="menuitem">Agent inbox settings</button>
+            <div class="menu-separator" role="separator"></div>
+            <button id="toggle-dock" class="menu-item" type="button" role="menuitem">Hide floating shortcuts</button>
+            <div class="menu-separator" role="separator"></div>
+            <button id="delete-project" class="menu-item menu-item-danger" type="button" role="menuitem">Delete project</button>
+          </div>
+        </div>
       </header>
 
-      <section class="panel">
-        <label class="field-label" for="project-name">New project</label>
-        <div class="new-project-row">
-          <input id="project-name" type="text" maxlength="100" placeholder="checkout-pass">
-          <button id="create-project" class="button button-secondary" type="button">Create</button>
+      <section class="panel welcome-panel" id="create-panel">
+        <p id="welcome-text" class="welcome-text">Create your first project to start using AgentSnap</p>
+        <button id="create-project-cta" class="button button-primary create-cta" type="button">Create a project</button>
+        <div class="new-project-row" id="new-project-row" hidden>
+          <input id="project-name" type="text" maxlength="100" placeholder="checkout-pass" aria-label="New project name">
+          <button id="create-project" class="button button-primary" type="button">Create</button>
         </div>
+        <button id="take-tour-link" class="text-link" type="button">Take the tour</button>
       </section>
 
-      <section class="panel">
-        <label class="field-label" for="project-select">Active project</label>
-        <select id="project-select" disabled></select>
-        <div id="active-project-meta" class="muted project-meta">No project yet.</div>
+      <section class="panel" id="project-panel" hidden>
+        <select id="project-select" aria-label="Active project"></select>
+        <div class="project-meta-row">
+          <span id="active-project-meta" class="muted project-meta"></span>
+          <button id="new-project-toggle" class="text-link text-link-small" type="button">+ New project</button>
+        </div>
         <div class="capture-grid">
-          <button id="capture-element" class="button button-primary" type="button" disabled>Capture element</button>
-          <button id="capture-region" class="button button-primary" type="button" disabled>Capture region</button>
-        </div>
-        <button id="toggle-dock" class="button button-secondary dock-toggle" type="button">Hide floating shortcuts</button>
-        <div class="capture-grid secondary-actions">
-          <button id="export-project" class="button button-secondary" type="button" disabled>Export zip</button>
-          <button id="delete-project" class="button button-danger" type="button" disabled>Delete project</button>
+          <button id="capture-element" class="button button-primary" type="button">Capture element</button>
+          <button id="capture-region" class="button button-primary" type="button">Capture region</button>
         </div>
       </section>
 
-      <section class="panel entries-panel">
+      <section class="panel agent-settings-panel" id="agent-settings-panel" hidden>
+        <div class="agent-settings-header">
+          <h2>Agent inbox</h2>
+          <button id="agent-settings-close" class="text-link text-link-small" type="button">Close</button>
+        </div>
+        <label class="field-label" for="agent-inbox-url">Bridge URL</label>
+        <input id="agent-inbox-url" type="text" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:47653">
+        <label class="field-label" for="agent-inbox-token">Token</label>
+        <input id="agent-inbox-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the local bridge token">
+        <label class="agent-autosend-row" for="agent-inbox-autosend">
+          <input id="agent-inbox-autosend" type="checkbox">
+          <span>Auto-send new issue captures</span>
+        </label>
+        <div class="agent-settings-actions">
+          <button id="save-agent-settings" class="button button-primary" type="button">Save settings</button>
+        </div>
+        <p class="muted agent-settings-help">Start the local bridge, then copy its URL and token from connection.json. Auto-send is off by default.</p>
+      </section>
+
+      <section class="panel entries-panel" id="entries-panel" hidden>
         <div class="entries-header">
           <h2>Entries</h2>
           <span id="entry-count" class="muted">0</span>

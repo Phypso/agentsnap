@@ -1,21 +1,24 @@
 {
   "manifest_version": 3,
   "name": "AgentSnap",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Capture DOM and visual QA issues into an agent-readable markdown bundle.",
   "permissions": [
     "storage",
     "unlimitedStorage",
     "downloads",
     "tabs",
-    "scripting"
+    "scripting",
+    "webRequest"
   ],
   "host_permissions": [
     "<all_urls>"
   ],
   "background": {
     "scripts": [
+      "shared/platform.js",
       "shared/markdown.js",
+      "shared/issues.js",
       "shared/zip.js",
       "background/background.js"
     ]
@@ -37,6 +40,27 @@
         "<all_urls>"
       ],
       "js": [
+        "content/diagnostics-page.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content/diagnostics.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "shared/selectors.js",
+        "shared/screenshot.js",
         "content/content.js"
       ],
       "css": [

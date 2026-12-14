@@ -1,4 +1,4 @@
-/* global browser */
+/* global browser, AgentSnapSelectors, AgentSnapScreenshot */
 
 (function initAgentSnapContent() {
   if (window.__agentSnapContentLoaded) return;
@@ -22,6 +22,7 @@
     screenshotDataUrl: null,
     screenshotError: null,
     captureViewport: null,
+    networkDiagnostics: null,
     draggingRegion: false,
     regionStart: null,
     pendingRect: null,
@@ -118,6 +119,7 @@
 
   function showBanner(text) {
     ensureOverlay();
+    state.banner.classList.remove("agentsnap-banner-bottom");
     state.banner.textContent = text;
     state.banner.style.display = "block";
   }
@@ -146,7 +148,18 @@
     state.regionBox.style.height = `${rect.height}px`;
   }
 
+  function eventPath(event) {
+    if (typeof event.composedPath === "function") {
+      const path = event.composedPath();
+      if (Array.isArray(path) && path.length > 0) return path;
+    }
+    return event.target ? [event.target] : [];
+  }
+
   function eventInsideAgentSnap(event) {
+    if (eventPath(event).some((node) => node && node.nodeType === Node.ELEMENT_NODE && typeof node.closest === "function" && node.closest("[data-agentsnap-ui='true']"))) {
+      return true;
+    }
     return Boolean(
       event.target &&
       typeof event.target.closest === "function" &&
@@ -160,13 +173,37 @@
   }
 
   function targetElement(event) {
-    if (!event.target || event.target.nodeType !== Node.ELEMENT_NODE) return null;
-    if (eventInsideAgentSnap(event)) return null;
-    return event.target;
+    const path = eventPath(event);
+    for (const node of path) {
+      if (!node || node.nodeType !== Node.ELEMENT_NODE) continue;
+      if (node.closest && node.closest("[data-agentsnap-ui='true']")) return null;
+      return node;
+    }
+    return null;
+  }
+
+  function avoidBannerOverlap(event) {
+    if (!state.banner || state.banner.style.display !== "block") return;
+    const rect = state.banner.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const margin = 80;
+    const near = event.clientX >= rect.left - margin &&
+      event.clientX <= rect.right + margin &&
+      event.clientY >= rect.top - margin &&
+      event.clientY <= rect.bottom + margin;
+    if (!near) return;
+    const atBottom = state.banner.classList.contains("agentsnap-banner-bottom");
+    const flippedTop = atBottom ? 14 : window.innerHeight - 58;
+    const flippedNear = event.clientY >= flippedTop - margin &&
+      event.clientY <= flippedTop + rect.height + margin;
+    if (flippedNear) return;
+    state.banner.classList.toggle("agentsnap-banner-bottom", !atBottom);
   }
 
   function onMouseMove(event) {
     if (!state.active || state.noteOpen || state.preparingCapture) return;
+
+    avoidBannerOverlap(event);
 
     if (state.mode === "element") {
       const element = targetElement(event);
@@ -312,6 +349,54 @@
     };
   }
 
+  function buildEnvironment() {
+    let timezone = "";
+    try {
+      timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch (_error) {
+    }
+    let colorScheme = "";
+    try {
+      if (window.matchMedia("(prefers-color-scheme: dark)").matches) colorScheme = "dark";
+      else if (window.matchMedia("(prefers-color-scheme: light)").matches) colorScheme = "light";
+    } catch (_error) {
+    }
+    const languages = Array.isArray(navigator.languages) ? navigator.languages.slice(0, 8) : [];
+    return {
+      userAgent: String(navigator.userAgent || "").slice(0, 500),
+      platform: String((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "").slice(0, 200),
+      language: String(navigator.language || "").slice(0, 50),
+      languages: languages.map((item) => String(item).slice(0, 50)),
+      timezone: String(timezone).slice(0, 100),
+      prefersColorScheme: colorScheme,
+      online: navigator.onLine !== false,
+      viewport: state.captureViewport || currentViewport(),
+      capturedAt: new Date().toISOString()
+    };
+  }
+
+  function collectRuntimeDiagnostics() {
+    const collector = window.__agentSnapDiagnostics;
+    if (!collector || typeof collector.collect !== "function") return null;
+    try {
+      return collector.collect();
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function buildDiagnostics() {
+    const runtime = collectRuntimeDiagnostics() || {};
+    return {
+      errors: Array.isArray(runtime.errors) ? runtime.errors : [],
+      rejections: Array.isArray(runtime.rejections) ? runtime.rejections : [],
+      consoleErrors: Array.isArray(runtime.consoleErrors) ? runtime.consoleErrors : [],
+      consoleWarnings: Array.isArray(runtime.consoleWarnings) ? runtime.consoleWarnings : [],
+      resourceErrors: Array.isArray(runtime.resourceErrors) ? runtime.resourceErrors : [],
+      network: Array.isArray(state.networkDiagnostics) ? state.networkDiagnostics : []
+    };
+  }
+
   function buildCaptureItem(rect) {
     return {
       type: state.mode,
@@ -321,6 +406,8 @@
       rect: plainRect(rect),
       viewport: state.captureViewport || currentViewport(),
       element: state.mode === "element" ? buildElementMetadata(state.selectedElement) : null,
+      environment: buildEnvironment(),
+      diagnostics: buildDiagnostics(),
       screenshotDataUrl: state.screenshotDataUrl,
       screenshotError: state.screenshotError
     };
@@ -362,11 +449,18 @@
     state.screenshotDataUrl = null;
     state.screenshotError = null;
     state.captureViewport = currentViewport();
+    state.networkDiagnostics = [];
 
     setHighlight(null, false);
     setRegionBox(null, false);
     hideBanner();
     await waitForPaint();
+
+    browser.runtime.sendMessage({ type: "agentsnap:get-network-diagnostics" }).then((response) => {
+      if (response && response.ok && Array.isArray(response.network) && sequence === state.captureSequence) {
+        state.networkDiagnostics = response.network;
+      }
+    }).catch(() => {});
 
     try {
       const response = await browser.runtime.sendMessage({
@@ -379,8 +473,16 @@
       if (!response || !response.ok) {
         throw new Error(response && response.error ? response.error : "Screenshot capture failed");
       }
+      if (!response.rawScreenshotDataUrl) {
+        throw new Error("Screenshot capture returned no image");
+      }
       if (sequence !== state.captureSequence || !state.active) return;
-      state.screenshotDataUrl = response.screenshotDataUrl;
+      state.screenshotDataUrl = await AgentSnapScreenshot.cropScreenshotDataUrl(
+        response.rawScreenshotDataUrl,
+        plainRect(screenshotRect),
+        state.captureViewport
+      );
+      if (sequence !== state.captureSequence || !state.active) return;
     } catch (error) {
       if (sequence !== state.captureSequence || !state.active) return;
       state.screenshotError = error.message || String(error);
@@ -393,7 +495,7 @@
 
   function clampNotePosition(x, y, panel) {
     const width = panel.offsetWidth || Math.min(360, window.innerWidth - 16);
-    const height = panel.offsetHeight || 330;
+    const height = panel.offsetHeight || 260;
     return {
       x: clamp(x, 8, Math.max(8, window.innerWidth - width - 8)),
       y: clamp(y, 8, Math.max(8, window.innerHeight - height - 8))
@@ -406,7 +508,7 @@
     let position = state.notePosition;
 
     if (!position) {
-      const estimatedHeight = 330;
+      const estimatedHeight = 260;
       let left = rect.x + rect.width + 12;
       if (left + panelWidth > window.innerWidth - 8) left = rect.x - panelWidth - 12;
       if (left < 8) left = clamp(rect.x, 8, Math.max(8, window.innerWidth - panelWidth - 8));
@@ -495,50 +597,52 @@
 
     const header = createElement("div", "agentsnap-note-header");
     const title = createElement("div", "agentsnap-note-title", "Describe this issue");
-    const dragHint = createElement("div", "agentsnap-note-drag-hint", "drag");
+    const dragHint = createElement("div", "agentsnap-note-drag-hint");
+    dragHint.appendChild(dockIconNode("grip"));
+    dragHint.title = "Drag to move";
+    dragHint.setAttribute("aria-label", "Drag to move");
     header.append(title, dragHint);
     header.addEventListener("pointerdown", (event) => beginNoteDrag(event, panel));
 
     const context = createElement("div", "agentsnap-note-context");
     context.textContent = latestCaptureContext(rect);
 
-    const noteLabel = createElement("label", "agentsnap-label", "What is wrong?");
     const noteInput = createElement("textarea", "agentsnap-textarea");
-    noteInput.rows = 5;
+    noteInput.rows = 3;
     noteInput.required = true;
+    noteInput.setAttribute("aria-label", "What is wrong?");
     noteInput.placeholder = "Example: The submit button overlaps the total when the modal opens.";
     noteInput.value = state.draftNote;
     noteInput.addEventListener("input", () => {
       state.draftNote = noteInput.value;
     });
-    noteLabel.appendChild(noteInput);
 
     const captureCount = state.draftCaptures.length;
-    const captureRow = createElement("div", "agentsnap-capture-row");
-    const captureSummary = createElement("div", "agentsnap-capture-summary", `${captureCount} capture${captureCount === 1 ? "" : "s"} attached`);
-    const captureActions = createElement("div", "agentsnap-capture-actions");
-    const addElementButton = createElement("button", "agentsnap-button agentsnap-button-secondary agentsnap-button-small", "+ Element");
+    const captureSummary = createElement("span", "agentsnap-capture-summary", `${captureCount} capture${captureCount === 1 ? "" : "s"} attached`);
+    const addElementButton = createElement("button", "agentsnap-button-ghost agentsnap-button-small", "+ Element");
     addElementButton.type = "button";
     addElementButton.addEventListener("click", () => beginAdditionalCapture("element", noteInput));
-    const addRegionButton = createElement("button", "agentsnap-button agentsnap-button-secondary agentsnap-button-small", "+ Region");
+    const addRegionButton = createElement("button", "agentsnap-button-ghost agentsnap-button-small", "+ Region");
     addRegionButton.type = "button";
     addRegionButton.addEventListener("click", () => beginAdditionalCapture("region", noteInput));
+    const captureActions = createElement("div", "agentsnap-note-capture-actions");
     captureActions.append(addElementButton, addRegionButton);
+    const captureRow = createElement("div", "agentsnap-note-capture-row");
     captureRow.append(captureSummary, captureActions);
 
     const error = createElement("div", "agentsnap-error");
     error.style.display = "none";
 
-    const actions = createElement("div", "agentsnap-actions");
-    const cancelButton = createElement("button", "agentsnap-button agentsnap-button-secondary", "Cancel");
+    const hint = createElement("div", "agentsnap-hint", "Enter saves · Shift+Enter newline");
+
+    const cancelButton = createElement("button", "agentsnap-button agentsnap-button-secondary agentsnap-button-small", "Cancel");
     cancelButton.type = "button";
-    const saveButton = createElement("button", "agentsnap-button agentsnap-button-primary", "Save issue");
+    const saveButton = createElement("button", "agentsnap-button agentsnap-button-primary agentsnap-button-small", "Save issue");
     saveButton.type = "submit";
-    actions.append(cancelButton, saveButton);
+    const footer = createElement("div", "agentsnap-note-footer");
+    footer.append(cancelButton, saveButton);
 
-    const hint = createElement("div", "agentsnap-hint", "Enter saves · Shift+Enter adds a newline · Esc cancels");
-
-    panel.append(header, context, noteLabel, captureRow, error, actions, hint);
+    panel.append(header, context, captureRow, noteInput, hint, error, footer);
     positionNotePanel(panel, rect);
     state.root.appendChild(panel);
     state.notePanel = panel;
@@ -567,45 +671,48 @@
     return String(value).replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
   }
 
-  function isUniqueSelector(selector) {
+  function isUniqueSelectorIn(selector, root) {
     try {
-      return document.querySelectorAll(selector).length === 1;
+      return (root || document).querySelectorAll(selector).length === 1;
     } catch (_error) {
       return false;
     }
   }
 
   function stableClassNames(element) {
-    return String(element.getAttribute("class") || "")
-      .split(/\s+/)
-      .filter((className) => !className.startsWith("agentsnap-"))
-      .filter((className) => className.length >= 2 && className.length <= 48)
-      .slice(0, 3);
+    return AgentSnapSelectors.stableClassNames(element.getAttribute("class") || "");
   }
 
-  function generateCssSelector(element) {
-    if (!element || element.nodeType !== Node.ELEMENT_NODE) return "";
-    const tagName = element.tagName.toLowerCase();
-    const preferredAttributes = ["data-testid", "data-test", "data-cy", "data-qa", "name", "role", "aria-label"];
+  function useableId(element) {
+    return element.id && !AgentSnapSelectors.isGeneratedId(element.id) ? element.id : "";
+  }
 
-    if (element.id) {
-      const idSelector = `#${cssEscape(element.id)}`;
-      if (isUniqueSelector(idSelector)) return idSelector;
+  function localCssSelector(element, root) {
+    if (!element || element.nodeType !== Node.ELEMENT_NODE) return "";
+    const queryRoot = root || document;
+    const tagName = element.tagName.toLowerCase();
+    const preferredAttributes = ["data-testid", "data-test", "data-cy", "data-qa", "aria-label", "name", "role"];
+
+    const elementId = useableId(element);
+    if (elementId) {
+      const idSelector = `#${cssEscape(elementId)}`;
+      if (isUniqueSelectorIn(idSelector, queryRoot)) return idSelector;
     }
 
     for (const attribute of preferredAttributes) {
       const value = element.getAttribute(attribute);
       if (!value) continue;
       const selector = `${tagName}[${attribute}="${attributeEscape(value)}"]`;
-      if (isUniqueSelector(selector)) return selector;
+      if (isUniqueSelectorIn(selector, queryRoot)) return selector;
     }
 
     const segments = [];
     let current = element;
     while (current && current.nodeType === Node.ELEMENT_NODE && current !== document.documentElement) {
       let segment = current.tagName.toLowerCase();
-      if (current.id) {
-        segment += `#${cssEscape(current.id)}`;
+      const currentId = useableId(current);
+      if (currentId) {
+        segment += `#${cssEscape(currentId)}`;
         segments.unshift(segment);
         break;
       }
@@ -625,11 +732,22 @@
 
       segments.unshift(segment);
       const candidate = segments.join(" > ");
-      if (isUniqueSelector(candidate)) return candidate;
+      if (isUniqueSelectorIn(candidate, queryRoot)) return candidate;
       current = parent;
     }
 
     return segments.join(" > ");
+  }
+
+  function generateCssSelector(element) {
+    if (!element || element.nodeType !== Node.ELEMENT_NODE) return "";
+    const root = typeof element.getRootNode === "function" ? element.getRootNode() : document;
+    const inner = localCssSelector(element, root);
+    if (root && typeof ShadowRoot !== "undefined" && root instanceof ShadowRoot) {
+      const hostSelector = generateCssSelector(root.host);
+      return hostSelector ? `${hostSelector} >>> ${inner}` : `>>> ${inner}`;
+    }
+    return inner;
   }
 
   function generateXPath(element) {
@@ -675,18 +793,141 @@
     return `${tag}${id}${classes}`;
   }
 
+  function shadowHostOf(node) {
+    if (!node || typeof node.getRootNode !== "function") return null;
+    const root = node.getRootNode();
+    if (root && typeof ShadowRoot !== "undefined" && root instanceof ShadowRoot) return root.host;
+    return null;
+  }
+
+  function parentOrHost(element) {
+    if (!element) return null;
+    if (element.parentElement) return element.parentElement;
+    return shadowHostOf(element);
+  }
+
   function parentPath(element) {
     const parts = [];
-    let current = element ? element.parentElement : null;
+    let current = element;
+    let hopped = false;
     while (current && parts.length < 5) {
-      parts.unshift(elementDisplayName(current));
-      current = current.parentElement;
+      let next = current.parentElement;
+      if (!next) {
+        next = shadowHostOf(current);
+        hopped = Boolean(next);
+      } else {
+        hopped = false;
+      }
+      if (!next) break;
+      parts.unshift(elementDisplayName(next) + (hopped ? " [shadow host]" : ""));
+      current = next;
     }
     return parts.join(" > ");
   }
 
+  const COMPUTED_STYLE_PROPERTIES = [
+    "display", "position", "box-sizing",
+    "width", "height", "min-width", "min-height", "max-width", "max-height",
+    "margin", "padding",
+    "border", "border-radius", "box-shadow",
+    "color", "background-color",
+    "font-family", "font-size", "font-weight", "line-height", "letter-spacing",
+    "overflow", "overflow-x", "overflow-y",
+    "flex", "flex-direction", "flex-wrap", "gap", "align-items", "justify-content",
+    "grid-template-columns", "grid-template-rows", "grid-gap",
+    "transform", "opacity", "visibility", "z-index"
+  ];
+
+  function collectComputedStyle(element) {
+    if (!element) return null;
+    let styles;
+    try {
+      styles = window.getComputedStyle(element);
+    } catch (_error) {
+      return null;
+    }
+    if (!styles) return null;
+    const output = {};
+    for (const property of COMPUTED_STYLE_PROPERTIES) {
+      const value = styles.getPropertyValue(property);
+      if (typeof value === "string" && value) output[property] = value.slice(0, 500);
+    }
+    return output;
+  }
+
+  function round2(value) {
+    return Math.round(Number(value) * 100) / 100;
+  }
+
+  function scrollInfoOf(element) {
+    return {
+      scrollTop: round2(element.scrollTop),
+      scrollLeft: round2(element.scrollLeft),
+      scrollHeight: round2(element.scrollHeight),
+      scrollWidth: round2(element.scrollWidth),
+      clientHeight: round2(element.clientHeight),
+      clientWidth: round2(element.clientWidth)
+    };
+  }
+
+  function isScrollable(element) {
+    if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
+    if (element.scrollHeight <= element.clientHeight + 1 && element.scrollWidth <= element.clientWidth + 1) return false;
+    let styles;
+    try {
+      styles = window.getComputedStyle(element);
+    } catch (_error) {
+      return false;
+    }
+    return /(auto|scroll|overlay)/.test(`${styles.overflowY} ${styles.overflowX}`);
+  }
+
+  function nearestScrollableAncestor(element) {
+    let current = parentOrHost(element);
+    let depth = 0;
+    while (current && depth < 15) {
+      if (isScrollable(current)) {
+        return {
+          selector: truncate(generateCssSelector(current), 600),
+          ...scrollInfoOf(current)
+        };
+      }
+      current = parentOrHost(current);
+      depth += 1;
+    }
+    return null;
+  }
+
+  function visibilityContext(element, rect) {
+    const viewport = currentViewport();
+    let hiddenByStyle = false;
+    try {
+      const styles = window.getComputedStyle(element);
+      hiddenByStyle = styles.display === "none" || styles.visibility === "hidden" || styles.visibility === "collapse";
+    } catch (_error) {
+    }
+    const state = hiddenByStyle ? "hidden" : AgentSnapSelectors.visibilityState(rect, viewport);
+    const ratio = hiddenByStyle ? 0 : AgentSnapSelectors.intersectionRatio(rect, viewport);
+    const intersection = hiddenByStyle ? null : AgentSnapSelectors.intersectionRect(rect, viewport);
+    const documentElement = document.documentElement;
+    return {
+      state,
+      intersectionRatio: round2(ratio),
+      intersectionRect: intersection,
+      documentScroll: {
+        x: round2(window.scrollX),
+        y: round2(window.scrollY),
+        width: round2(documentElement ? documentElement.scrollWidth : 0),
+        height: round2(documentElement ? documentElement.scrollHeight : 0)
+      },
+      elementScroll: isScrollable(element) ? scrollInfoOf(element) : null,
+      scrollableAncestor: nearestScrollableAncestor(element)
+    };
+  }
+
   function buildElementMetadata(element) {
     if (!element) return null;
+    const rect = plainRect(element.getBoundingClientRect());
     return {
       displayName: elementDisplayName(element),
       cssSelector: generateCssSelector(element),
@@ -700,7 +941,10 @@
       role: element.getAttribute("role") || "",
       ariaLabel: element.getAttribute("aria-label") || "",
       testId: element.getAttribute("data-testid") || element.getAttribute("data-test") || element.getAttribute("data-cy") || "",
-      name: element.getAttribute("name") || ""
+      name: element.getAttribute("name") || "",
+      frameUrl: element.tagName === "IFRAME" ? truncate(element.src || element.getAttribute("src") || "", 2000) : "",
+      computedStyle: collectComputedStyle(element),
+      visibility: visibilityContext(element, rect)
     };
   }
 
@@ -807,6 +1051,7 @@
     state.screenshotDataUrl = null;
     state.screenshotError = null;
     state.captureViewport = null;
+    state.networkDiagnostics = null;
     state.draggingRegion = false;
     state.regionStart = null;
     state.pendingRect = null;

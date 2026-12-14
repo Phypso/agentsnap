@@ -6,12 +6,34 @@ const DOCK_HIDDEN_KEY = "agentsnapDockHidden";
 const elements = {
   projectName: document.getElementById("project-name"),
   createProject: document.getElementById("create-project"),
+  createPanel: document.getElementById("create-panel"),
+  welcomeText: document.getElementById("welcome-text"),
+  newProjectRow: document.getElementById("new-project-row"),
+  createProjectCta: document.getElementById("create-project-cta"),
+  takeTourLink: document.getElementById("take-tour-link"),
+  takeTourMenu: document.getElementById("take-tour-menu"),
+  overflowWrap: document.getElementById("overflow-wrap"),
+  projectPanel: document.getElementById("project-panel"),
+  entriesPanel: document.getElementById("entries-panel"),
+  newProjectToggle: document.getElementById("new-project-toggle"),
+  overflowMenuButton: document.getElementById("overflow-menu-button"),
+  overflowMenu: document.getElementById("overflow-menu"),
   projectSelect: document.getElementById("project-select"),
   activeProjectMeta: document.getElementById("active-project-meta"),
   captureElement: document.getElementById("capture-element"),
   captureRegion: document.getElementById("capture-region"),
   toggleDock: document.getElementById("toggle-dock"),
   exportProject: document.getElementById("export-project"),
+  copyProjectMarkdown: document.getElementById("copy-project-markdown"),
+  copyProjectJson: document.getElementById("copy-project-json"),
+  sendProjectAgent: document.getElementById("send-project-agent"),
+  agentSettingsMenu: document.getElementById("agent-settings-menu"),
+  agentSettingsPanel: document.getElementById("agent-settings-panel"),
+  agentSettingsClose: document.getElementById("agent-settings-close"),
+  agentInboxUrl: document.getElementById("agent-inbox-url"),
+  agentInboxToken: document.getElementById("agent-inbox-token"),
+  agentInboxAutoSend: document.getElementById("agent-inbox-autosend"),
+  saveAgentSettings: document.getElementById("save-agent-settings"),
   deleteProject: document.getElementById("delete-project"),
   entryCount: document.getElementById("entry-count"),
   entriesEmpty: document.getElementById("entries-empty"),
@@ -32,6 +54,7 @@ let confirmDeleteTimer = null;
 let projectDeleteArmed = false;
 let projectDeleteTimer = null;
 let dockHidden = false;
+let inlineCreateVisible = false;
 
 async function sendMessage(type, extra = {}) {
   const response = await browser.runtime.sendMessage({ type, ...extra });
@@ -94,6 +117,43 @@ function createButton(className, text, onClick) {
   return button;
 }
 
+function svgIconNode(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const addPath = (d) => {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", d);
+    svg.appendChild(path);
+  };
+  if (name === "pencil") {
+    addPath("M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4L16.5 3.5Z");
+  } else if (name === "copy") {
+    addPath("M9 9h10v12H9z");
+    addPath("M5 15V3h10");
+  } else if (name === "trash") {
+    addPath("M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13");
+  } else if (name === "check") {
+    addPath("M4 12.5 9.5 18 20 6.5");
+  }
+  return svg;
+}
+
+function createIconButton(className, iconName, label, onClick) {
+  const button = document.createElement("button");
+  button.className = className;
+  button.type = "button";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.appendChild(svgIconNode(iconName));
+  button.addEventListener("click", onClick);
+  return button;
+}
+
 function renderProjects() {
   elements.projectSelect.textContent = "";
   const projects = popupState.projects || [];
@@ -123,11 +183,19 @@ function clearDeleteConfirmation() {
   confirmDeleteTimer = null;
 }
 
+function setDeleteButtonArmed(button, armed) {
+  button.textContent = "";
+  button.appendChild(svgIconNode(armed ? "check" : "trash"));
+  button.classList.toggle("entry-delete-confirm", armed);
+  const label = armed ? "Click again to confirm deletion" : "Delete issue";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+}
+
 function armDeleteButton(button, entry, project) {
   clearDeleteConfirmation();
   confirmDeleteId = entry.id;
-  button.textContent = "Confirm";
-  button.classList.add("entry-delete-confirm");
+  setDeleteButtonArmed(button, true);
   confirmDeleteTimer = setTimeout(() => {
     confirmDeleteId = null;
     render();
@@ -159,18 +227,44 @@ function renderEditEditor(container, entry, project) {
   number.textContent = `#${entry.number}`;
   title.append(number, document.createTextNode(" Edit issue"));
 
+  const captureRow = document.createElement("div");
+  captureRow.className = "entry-editor-capture-row";
+  const captureText = `${entry.captureCount || 0} capture${entry.captureCount === 1 ? "" : "s"} attached`;
+  const captureSummary = document.createElement("span");
+  captureSummary.className = "entry-editor-captures";
+  captureSummary.textContent = captureText;
+  const captureActions = document.createElement("div");
+  captureActions.className = "entry-editor-capture-actions";
   const textarea = document.createElement("textarea");
   textarea.className = "entry-editor-textarea";
   textarea.rows = 5;
   textarea.value = entry.note || "";
-
-  const captureText = `${entry.captureCount || 0} capture${entry.captureCount === 1 ? "" : "s"} attached`;
-  const captureSummary = document.createElement("div");
-  captureSummary.className = "entry-editor-captures";
-  captureSummary.textContent = captureText;
+  const saveDirtyNote = async () => {
+    if (textarea.value.trim() && textarea.value !== entry.note) {
+      await sendMessage("agentsnap:update-entry-note", {
+        projectId: project.id,
+        entryId: entry.id,
+        note: textarea.value
+      });
+    }
+  };
+  const addElement = createButton("button-ghost entry-action-small", "Add element", async () => {
+    await saveDirtyNote();
+    await startCapture("element", entry.id);
+  });
+  const addRegion = createButton("button-ghost entry-action-small", "Add region", async () => {
+    await saveDirtyNote();
+    await startCapture("region", entry.id);
+  });
+  captureActions.append(addElement, addRegion);
+  captureRow.append(captureSummary, captureActions);
 
   const actions = document.createElement("div");
   actions.className = "entry-editor-actions";
+  const cancelButton = createButton("button button-secondary entry-action", "Cancel", () => {
+    editingEntryId = null;
+    render();
+  });
   const saveButton = createButton("button button-primary entry-action", "Save note", async () => {
     await runAction(async () => {
       await sendMessage("agentsnap:update-entry-note", {
@@ -183,34 +277,9 @@ function renderEditEditor(container, entry, project) {
       setStatus("Issue updated.");
     });
   });
-  const cancelButton = createButton("button button-secondary entry-action", "Cancel", () => {
-    editingEntryId = null;
-    render();
-  });
-  actions.append(saveButton, cancelButton);
+  actions.append(cancelButton, saveButton);
 
-  const captureActions = document.createElement("div");
-  captureActions.className = "entry-editor-actions entry-editor-capture-actions";
-  const saveDirtyNote = async () => {
-    if (textarea.value.trim() && textarea.value !== entry.note) {
-      await sendMessage("agentsnap:update-entry-note", {
-        projectId: project.id,
-        entryId: entry.id,
-        note: textarea.value
-      });
-    }
-  };
-  const addElement = createButton("button button-secondary entry-action", "Add element", async () => {
-    await saveDirtyNote();
-    await startCapture("element", entry.id);
-  });
-  const addRegion = createButton("button button-secondary entry-action", "Add region", async () => {
-    await saveDirtyNote();
-    await startCapture("region", entry.id);
-  });
-  captureActions.append(addElement, addRegion);
-
-  container.append(title, textarea, captureSummary, actions, captureActions);
+  container.append(title, captureRow, textarea, actions);
   setTimeout(() => textarea.focus(), 0);
 }
 
@@ -236,14 +305,15 @@ function renderEntry(item, entry, project) {
 
   const actions = document.createElement("div");
   actions.className = "entry-actions";
-  const editButton = createButton("entry-edit", "Edit", () => {
+  const editButton = createIconButton("entry-icon-button entry-edit", "pencil", "Edit issue", () => {
     clearDeleteConfirmation();
     editingEntryId = entry.id;
     render();
   });
-  const deleteButton = createButton("entry-delete", confirmDeleteId === entry.id ? "Confirm" : "Delete", () => deleteEntry(deleteButton, entry, project));
-  if (confirmDeleteId === entry.id) deleteButton.classList.add("entry-delete-confirm");
-  actions.append(editButton, deleteButton);
+  const copyButton = createIconButton("entry-icon-button entry-copy", "copy", "Copy issue markdown", () => copyIssueMarkdown(entry, project));
+  const deleteButton = createIconButton("entry-icon-button entry-delete", "trash", "Delete issue", () => deleteEntry(deleteButton, entry, project));
+  if (confirmDeleteId === entry.id) setDeleteButtonArmed(deleteButton, true);
+  actions.append(editButton, copyButton, deleteButton);
   topLine.append(title, actions);
 
   const meta = document.createElement("div");
@@ -303,6 +373,17 @@ function renderEntries(project) {
   renderPagination(entries.length);
 }
 
+function openOverflowMenu() {
+  elements.overflowMenu.hidden = false;
+  elements.overflowMenuButton.setAttribute("aria-expanded", "true");
+}
+
+function closeOverflowMenu() {
+  if (elements.overflowMenu.hidden) return;
+  elements.overflowMenu.hidden = true;
+  elements.overflowMenuButton.setAttribute("aria-expanded", "false");
+}
+
 function render() {
   resetProjectDelete();
   renderProjects();
@@ -310,14 +391,19 @@ function render() {
   const hasProject = Boolean(project);
   const entryTotal = project && project.entries ? project.entries.length : 0;
 
-  elements.captureElement.disabled = !hasProject;
-  elements.captureRegion.disabled = !hasProject;
-  elements.exportProject.disabled = !hasProject;
-  elements.deleteProject.disabled = !hasProject;
+  elements.createPanel.hidden = hasProject && !inlineCreateVisible;
+  elements.welcomeText.hidden = hasProject;
+  elements.createProjectCta.hidden = hasProject || inlineCreateVisible;
+  elements.newProjectRow.hidden = !inlineCreateVisible;
+  elements.takeTourLink.hidden = hasProject;
+  elements.overflowWrap.hidden = !hasProject;
+  elements.projectPanel.hidden = !hasProject;
+  elements.entriesPanel.hidden = !hasProject;
+  if (!hasProject) elements.agentSettingsPanel.hidden = true;
 
   elements.activeProjectMeta.textContent = project
     ? `${entryTotal} entries · created ${formatDate(project.createdAt)}`
-    : "No project yet.";
+    : "";
   renderEntries(project);
 }
 
@@ -343,6 +429,7 @@ async function createProject() {
     elements.projectName.value = "";
     currentPage = 1;
     editingEntryId = null;
+    inlineCreateVisible = false;
     await refreshState();
     setStatus("Project created and activated.");
   });
@@ -371,6 +458,76 @@ async function exportActiveProject() {
   });
 }
 
+async function copyTextForAgent(text, successMessage) {
+  if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+    throw new Error("Clipboard access is unavailable in this popup context");
+  }
+  await navigator.clipboard.writeText(text);
+  setStatus(successMessage);
+}
+
+async function copyProjectMarkdown() {
+  const project = activeProject();
+  if (!project) return;
+  await runAction(async () => {
+    const result = await sendMessage("agentsnap:get-project-markdown", { projectId: project.id });
+    await copyTextForAgent(result.markdown, "Project markdown copied for your agent.");
+  });
+}
+
+async function copyProjectJson() {
+  const project = activeProject();
+  if (!project) return;
+  await runAction(async () => {
+    const result = await sendMessage("agentsnap:get-project-json", { projectId: project.id });
+    await copyTextForAgent(result.json, "issues.json copied for your agent.");
+  });
+}
+
+async function copyIssueMarkdown(entry, project) {
+  await runAction(async () => {
+    const result = await sendMessage("agentsnap:get-issue-markdown", { projectId: project.id, entryId: entry.id });
+    await copyTextForAgent(result.markdown, `Issue #${entry.number} markdown copied for your agent.`);
+  });
+}
+
+async function loadAgentInboxSettings() {
+  const settings = await sendMessage("agentsnap:get-agent-inbox-settings");
+  elements.agentInboxUrl.value = settings.agentInboxUrl || "";
+  elements.agentInboxToken.value = settings.agentInboxToken || "";
+  elements.agentInboxAutoSend.checked = Boolean(settings.agentInboxAutoSend);
+}
+
+async function openAgentInboxSettings() {
+  await runAction(async () => {
+    await loadAgentInboxSettings();
+    elements.agentSettingsPanel.hidden = false;
+    elements.agentInboxUrl.focus();
+  });
+}
+
+async function saveAgentInboxSettings() {
+  await runAction(async () => {
+    const result = await sendMessage("agentsnap:save-agent-inbox-settings", {
+      agentInboxUrl: elements.agentInboxUrl.value,
+      agentInboxToken: elements.agentInboxToken.value,
+      agentInboxAutoSend: elements.agentInboxAutoSend.checked
+    });
+    setStatus(result.configured ? "Agent inbox settings saved." : "Agent inbox settings cleared.");
+  });
+}
+
+async function sendProjectToAgent() {
+  const project = activeProject();
+  if (!project) return;
+  await runAction(async () => {
+    setStatus("Sending project to agent inbox…");
+    const result = await sendMessage("agentsnap:send-project-to-agent", { projectId: project.id });
+    const warningText = result.warnings && result.warnings.length > 0 ? " Some assets were omitted by the bridge size cap." : "";
+    setStatus(`Project sent to agent inbox.${warningText}`);
+  });
+}
+
 function resetProjectDelete() {
   projectDeleteArmed = false;
   if (projectDeleteTimer) clearTimeout(projectDeleteTimer);
@@ -392,6 +549,7 @@ async function deleteActiveProject() {
   }
 
   resetProjectDelete();
+  closeOverflowMenu();
   await runAction(async () => {
     await sendMessage("agentsnap:delete-project", { projectId: project.id });
     currentPage = 1;
@@ -401,11 +559,35 @@ async function deleteActiveProject() {
   });
 }
 
+/* External tour video hosted as a GitHub release asset. The latest-release
+   URL stays stable when the MP4 asset is uploaded or replaced. */
+const TOUR_VIDEO_URL = "https://github.com/Phypso/agentsnap/releases/latest/download/agentsnap-tour.mp4";
+
+function openTour() {
+  if (!TOUR_VIDEO_URL) {
+    setStatus("The tour video is not available yet.");
+    return;
+  }
+  browser.tabs.create({ url: TOUR_VIDEO_URL });
+  window.close();
+}
+
 function bindEvents() {
   elements.createProject.addEventListener("click", createProject);
   elements.projectName.addEventListener("keydown", (event) => {
     if (event.key === "Enter") createProject();
+    if (event.key === "Escape") {
+      inlineCreateVisible = false;
+      render();
+    }
   });
+  elements.createProjectCta.addEventListener("click", () => {
+    inlineCreateVisible = true;
+    render();
+    elements.projectName.focus();
+  });
+  elements.takeTourLink.addEventListener("click", openTour);
+  elements.takeTourMenu.addEventListener("click", openTour);
   elements.projectSelect.addEventListener("change", async () => {
     await runAction(async () => {
       await sendMessage("agentsnap:set-active-project", { projectId: elements.projectSelect.value });
@@ -417,8 +599,35 @@ function bindEvents() {
   });
   elements.captureElement.addEventListener("click", () => startCapture("element"));
   elements.captureRegion.addEventListener("click", () => startCapture("region"));
+  elements.newProjectToggle.addEventListener("click", () => {
+    inlineCreateVisible = !inlineCreateVisible;
+    render();
+    if (inlineCreateVisible) elements.projectName.focus();
+  });
+  elements.overflowMenuButton.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (elements.overflowMenu.hidden) openOverflowMenu();
+    else closeOverflowMenu();
+  });
+  document.addEventListener("click", (event) => {
+    if (!elements.overflowMenu.hidden && !event.target.closest(".overflow-wrap")) closeOverflowMenu();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeOverflowMenu();
+  });
+  for (const item of elements.overflowMenu.querySelectorAll(".menu-item")) {
+    if (item !== elements.deleteProject) item.addEventListener("click", closeOverflowMenu);
+  }
   elements.toggleDock.addEventListener("click", toggleDockHidden);
   elements.exportProject.addEventListener("click", exportActiveProject);
+  elements.copyProjectMarkdown.addEventListener("click", copyProjectMarkdown);
+  elements.copyProjectJson.addEventListener("click", copyProjectJson);
+  elements.sendProjectAgent.addEventListener("click", sendProjectToAgent);
+  elements.agentSettingsMenu.addEventListener("click", openAgentInboxSettings);
+  elements.agentSettingsClose.addEventListener("click", () => {
+    elements.agentSettingsPanel.hidden = true;
+  });
+  elements.saveAgentSettings.addEventListener("click", saveAgentInboxSettings);
   elements.deleteProject.addEventListener("click", deleteActiveProject);
 }
 

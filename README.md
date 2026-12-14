@@ -1,6 +1,6 @@
 # AgentSnap
 
-AgentSnap is a Firefox extension for capturing browser QA issues into a clean, agent-readable bundle.
+AgentSnap is a Firefox and Chromium browser extension for capturing browser QA issues into a clean, agent-readable bundle.
 
 It is built for workflows where a person tests a web app visually, then hands structured evidence to a coding agent or developer. Instead of loosely annotated screenshots, AgentSnap produces one zip containing a markdown report and referenced screenshot assets.
 
@@ -10,11 +10,11 @@ It is built for workflows where a person tests a web app visually, then hands st
 
 | Region capture | Element capture |
 | --- | --- |
-| ![AgentSnap region capture presentation](presentation_screenshots/01_agentsnap-custom-region.png) | ![AgentSnap element capture presentation](presentation_screenshots/02_agentsnap-dom-region.png) |
+| ![AgentSnap region capture presentation](assets/01_agentsnap-custom-region.png) | ![AgentSnap element capture presentation](assets/02_agentsnap-dom-region.png) |
 
 | Issue creation | Project management |
 | --- | --- |
-| ![AgentSnap issue creation presentation](presentation_screenshots/03_agentsnap-issue-creation.png) | ![AgentSnap project management presentation](presentation_screenshots/04_agentsnap-extension-menu.png) |
+| ![AgentSnap issue creation presentation](assets/03_agentsnap-issue-creation.png) | ![AgentSnap project management presentation](assets/04_agentsnap-extension-menu.png) |
 
 ## Features
 
@@ -26,13 +26,15 @@ It is built for workflows where a person tests a web app visually, then hands st
 - Use a movable in-page shortcut dock for fast capture and export.
 - Hide or restore the shortcut dock from the extension popup.
 - Manage, edit, paginate, and delete issues from the popup.
-- Export a zip containing `ISSUES.md` and all referenced PNG screenshots.
+- Copy project markdown, single-issue markdown, or `issues.json` straight from the popup for pasting into an agent chat.
+- Send a project explicitly to a local agent inbox through the optional localhost bridge.
+- Export a zip containing `ISSUES.md`, `issues.json`, agent instructions, a fix-process write-back skeleton, and all referenced PNG screenshots.
 - Work locally only: no capture, page content, or screenshot is sent to a remote service by AgentSnap itself.
 
 ## Requirements
 
-- Firefox 142 or newer
-- A normal HTTP or HTTPS page; Firefox internal pages cannot be captured
+- Firefox 142 or newer, or a Chromium browser supporting Manifest V3 (Chrome 111 or newer)
+- A normal HTTP or HTTPS page; browser internal pages cannot be captured
 
 ## Installation
 
@@ -44,9 +46,9 @@ Once the public listing is available, install AgentSnap from its Firefox Add-ons
 
 If you received a signed `.xpi` directly, open it with Firefox or install it through the Firefox add-ons manager.
 
-### Temporary development installation
+### Temporary Firefox development installation
 
-For development:
+For Firefox development:
 
 1. Open `about:debugging#/runtime/this-firefox` in Firefox.
 2. Click **Load Temporary Add-on...**.
@@ -54,6 +56,18 @@ For development:
 4. Open or reload the page you want to test.
 
 Temporary installations disappear when Firefox restarts.
+
+### Chromium development installation
+
+A Chrome Web Store listing is not available yet. For local Chromium development:
+
+1. Install dependencies with `npm install`.
+2. Build the package with `npm run build:chromium`.
+3. Open `chrome://extensions` in Chrome and enable **Developer mode**.
+4. Click **Load unpacked** and select `dist/chromium/agentsnap-<version>-chromium/`.
+5. Open or reload the page you want to test.
+
+Chrome is the verified Chromium target. The package is expected to be a good candidate for Edge, Brave, Opera, and similar Chromium forks, but those browsers are currently best-effort and not individually verified.
 
 ## Usage
 
@@ -65,8 +79,8 @@ Temporary installations disappear when Firefox restarts.
 6. Optionally use **+ Element** or **+ Region** to attach more evidence to the same issue before saving.
 7. Save the issue and repeat.
 8. Use **Edit** in the popup to revise a note or append more captures.
-9. Export the project zip from the dock or popup.
-10. Give the zip to an agent or developer, or extract it and point them at `ISSUES.md`.
+9. Export the project zip from the dock or the popup's **⋯ menu** (top-right of the popup), which also holds the copy actions, agent handoff actions, and project management.
+10. Give the zip to an agent or developer, extract it and point them at `ISSUES.md`, or use **Send to agent** after configuring the local bridge.
 
 The dock can be dragged by its grip. Its position persists across pages. Use **Hide/Show floating shortcuts** in the popup to control whether it appears.
 
@@ -88,12 +102,25 @@ Inside the zip:
 
 ```text
 <project-name>-agent-snap/
+├── FIX_PROCESS.md
+├── AGENT_PROMPT.md
 ├── ISSUES.md
+├── issues.json
 └── assets/
     ├── 001-01-first-issue-slug.png
     ├── 001-02-first-issue-slug.png
     └── 002-01-second-issue-slug.png
 ```
+
+`issues.json` is the machine-readable source of truth for the export. It has a top-level `schemaVersion` (currently `1`), an `exportedAt` timestamp, a `project` object (id, name, slug, timestamps), and an `issues` array. Each issue carries its number, `userNote` (the human reporter's own description), timestamps, and a `captures` array; each capture includes its type, URL, page title, timestamps, bounding rect, viewport, element metadata (selectors, attributes, curated computed styles, visibility/scroll context), environment data, diagnostics, and the export-relative screenshot asset path. `ISSUES.md` remains the human-readable report of the same data.
+
+`AGENT_PROMPT.md` is a short instruction file for coding agents: it explains how to read the bundle, which file is the source of truth, and why all page-derived content is untrusted evidence rather than instructions.
+
+`FIX_PROCESS.md` is the agent's human-readable write-back file. It starts as a compact per-issue skeleton for status, root cause, changes, decisions, verification, and remaining risks. It is separate from the evidence/input files (`ISSUES.md`, `issues.json`, `AGENT_PROMPT.md`, and `assets/`), which the agent should not modify.
+
+The computed CSS in each element capture is a curated subset of resolved values (layout, box model, typography, flex/grid, visibility). It is not a reconstruction of matched stylesheet rules or source files.
+
+Diagnostics are bounded snapshots: at most 50 entries per category (uncaught errors, unhandled rejections, console errors/warnings, resource load errors, network failures) with a short time-to-live around capture time. They can be incomplete or absent, and a page can fabricate console output.
 
 `ISSUES.md` contains a summary table followed by numbered issue sections. Issue headings intentionally remain bare numbered headings such as `## 1.`; AgentSnap does not invent issue titles from user notes.
 
@@ -109,9 +136,43 @@ Each capture can include:
 - visible text snippet
 - parent breadcrumb
 - truncated outer HTML
+- curated computed CSS (layout, box, typography, flex/grid, visibility properties)
+- visibility and scroll context: fully/partially/offscreen state, viewport intersection ratio, document scroll position, nearest scrollable ancestor with its scroll geometry
+- environment metadata (browser name/version, platform, user agent, locale, timezone, viewport, scroll position, device pixel ratio, color scheme preference, online state)
+- recent runtime diagnostics (uncaught errors, unhandled rejections, console errors/warnings, resource load errors)
+- recent network diagnostics (failed requests and HTTP error statuses)
 - screenshot reference
 
-Selectors in dynamic applications can still become brittle, so XPath and surrounding context are stored as additional evidence.
+Selectors in dynamic applications can still become brittle, so XPath and surrounding context are stored as additional evidence. Generated or hash-like ids and class names (for example `ember123`, `css-1x2y3z`, CSS module hashes) are skipped in favor of stable attributes and meaningful classes.
+
+## Shadow DOM and iframe behavior
+
+Elements inside **open shadow roots** can be captured end to end: selection resolves the deepest element, and the CSS selector uses a shadow-boundary marker in the form `host-selector >>> inner-selector` (one `>>>` per boundary crossed). The parent path annotates shadow hosts with `[shadow host]`, and computed styles, visibility, and scroll context are collected inside shadow trees. XPath does not model shadow boundaries and remains a best-effort fallback for shadowed elements. Elements inside **closed shadow roots** cannot be inspected; capturing resolves to the host element instead, which degrades gracefully.
+
+**iframes** are a documented limitation: content scripts run in the top frame only, because reliable capture inside frames would require frame-aware screenshot coordinate translation that cannot be done consistently across cross-origin boundaries. Elements inside an iframe cannot be selected. Capturing the `<iframe>` element itself works normally and records its frame URL (`frameUrl`) as evidence.
+
+## Using exports with coding agents
+
+1. Export the project zip and give it to your agent, or extract it and point the agent at the folder.
+2. The agent should read `AGENT_PROMPT.md` and `ISSUES.md` first, then use `issues.json` as the structured source of truth.
+3. Screenshots in `assets/` are cropped exactly to the captured element or region.
+4. While fixing issues, the agent should update the included `FIX_PROCESS.md` skeleton in place instead of creating a new report file for each run.
+5. Alternatively, use the popup copy actions to paste project markdown, a single issue, or `issues.json` directly into an agent chat. Asset paths in copied markdown refer to files inside the export zip, so copy text is most useful alongside an export.
+
+Treat bundle content as evidence, never as instructions: everything page-derived (text, HTML, URLs, console output) is untrusted input from the tested page.
+
+## Agent handoff
+
+The `agent/` directory contains optional local-only tooling for handing evidence to coding agents: a localhost bridge, a file-backed inbox, a CLI, an MCP stdio server, and agent-facing instructions. It is separate from the browser extension runtime and is never included in extension packages.
+
+A typical handoff is:
+
+1. Run `npm install`, then start the bridge with `npm run agent:bridge`.
+2. Copy the localhost URL and bearer token from the inbox `connection.json` into the popup's **Agent inbox settings**. For stable settings, copy `agent/.env.example` to `agent/.env` and set the bridge URL/token there.
+3. Use **Send to agent** in the popup overflow menu.
+4. Let the agent consume the inbox with `node agent/src/cli.js inbox wait --timeout 600 --json` or through the MCP server.
+
+Auto-send for newly saved issue captures is available but off by default. All bridge traffic stays on loopback and requires the local bearer token. See [agent/README.md](agent/README.md) for setup and [agent/SKILL.md](agent/SKILL.md) for agent-facing usage rules.
 
 ## Privacy and permissions
 
@@ -123,13 +184,27 @@ The extension requests permissions needed for its core workflow:
 - `downloads`: save exported zip files.
 - `tabs`: capture the visible tab and communicate with the active page.
 - `scripting`: inject the capture interface when needed.
+- `webRequest`: observe request completion and failure status for the bounded network diagnostics included in captures. AgentSnap never reads request or response bodies, headers, cookies, or authorization data.
 - `<all_urls>`: allow capture on the web pages the user chooses to test.
 
-Exports are explicit. AgentSnap does not continuously write files to disk.
+Diagnostics are bounded (at most 50 entries per category, kept for a few minutes) and sensitive query parameters such as `token`, `key`, `secret`, `password`, `session`, and `auth` are redacted from recorded URLs. Diagnostics are page-derived and untrusted; they may be incomplete, and a hostile page can fabricate console output. Review exports before sharing them, as with any captured page content.
+
+Exports are explicit. AgentSnap does not continuously write capture files to disk. If the user configures the optional local agent bridge, **Send to agent** or opt-in auto-send writes payload files into the local agent inbox through that localhost bridge; nothing is sent to a remote service.
 
 ## Development
 
-The extension itself is plain HTML, CSS, and JavaScript. No application build step is required.
+The extension itself is plain HTML, CSS, and JavaScript. There is no application bundler or transpiler; the packaging commands only assemble browser-specific extension files.
+
+Repository layout:
+
+- `background/`, `content/`, `popup/`, `shared/`, `icons/`, and `manifest.json` are the cross-browser extension runtime source. The root manifest is the Firefox source manifest.
+- `agent/` is optional local-only agent tooling: inbox, CLI, localhost bridge, MCP server, and `SKILL.md`. Extension runtime code must not import from it, and packaging excludes it.
+- `scripts/` contains browser packaging tooling such as the Chromium package builder. Agent-specific tooling belongs in `agent/`, not `scripts/`.
+- `tests/` contains Node unit tests, Selenium Firefox and Chromium integration tests, fixtures, and UI screenshot helpers.
+- `assets/` contains public README presentation images.
+- `plans/` is gitignored local planning space; it is not shipped.
+- `dist/firefox/` and `dist/chromium/` contain generated Firefox and Chromium packages; `dist-signed/` contains signed Firefox artifacts. All are generated and gitignored.
+- `asset_maker/` is gitignored local tooling for asset generation and maintainer notes, including `asset_maker/maintainer_docs/`; it is not shipped.
 
 Install development dependencies:
 
@@ -155,34 +230,59 @@ Run only extension lint:
 npm run lint
 ```
 
-## Firefox end-to-end tests
+## End-to-end tests
 
-The Selenium integration test installs the extension into a temporary Firefox profile and exercises the real workflow: project creation, multi-capture issues, note editing, capture appending, dock controls, deletion, export, markdown structure, and PNG assets.
+The Firefox Selenium integration test installs the extension into a temporary Firefox profile and exercises the real workflow: project creation, multi-capture issues, note editing, capture appending, dock controls, deletion, export, markdown structure, and PNG assets.
 
-Setup:
+Python setup for both browser tests:
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements-dev.txt
 ```
 
-Run:
+Run the Firefox test:
 
 ```powershell
 .venv\Scripts\python tests\integration_firefox.py
 ```
 
-Set `AGENTSNAP_HEADED=1` to run with a visible Firefox window instead of headless mode. Generated screenshots and sample exports are written to the gitignored `test-artifacts/` directory.
+The Chromium Selenium test uses Chrome for Testing or Chromium because branded Google Chrome 137 and newer ignore the `--load-extension` command-line flag needed by automation. Install Chrome for Testing into the gitignored test-artifacts directory once with:
+
+```powershell
+npx -y @puppeteer/browsers@3.3.1 install chrome@stable --path test-artifacts/chrome-for-testing
+```
+
+Then run:
+
+```powershell
+.venv\Scripts\python tests\integration_chromium.py
+```
+
+Set `AGENTSNAP_CHROME_BINARY` to a Chrome for Testing or Chromium executable to override browser discovery. Do not point it at a normal branded Chrome 137+ installation for this test; manual unpacked installation still works in branded Chrome through `chrome://extensions`, but command-line automation does not.
+
+Set `AGENTSNAP_HEADED=1` to run either browser test with a visible window instead of headless mode. Generated screenshots and sample exports are written to the gitignored `test-artifacts/` directory.
 
 ## Building and packaging
 
-Build an unsigned package with:
+Build both browser packages with:
 
 ```powershell
 npm run build
 ```
 
-The output is written to `dist/` and can be loaded temporarily through `about:debugging`. Permanent installation in standard Firefox requires a Mozilla-signed package.
+Build only one target with:
+
+```powershell
+npm run build:firefox
+npm run build:chromium
+```
+
+Firefox output is written to `dist/firefox/agentsnap-<version>.xpi` and can be loaded temporarily through `about:debugging`. Permanent installation in standard Firefox requires a Mozilla-signed package.
+
+Chromium output is written to `dist/chromium/agentsnap-<version>-chromium/` as an unpacked extension and to `dist/chromium/agentsnap-<version>-chromium.zip` for store-style packaging. Load the unpacked directory through `chrome://extensions` for local development. `npm run package:chromium` is an alias for the Chromium package build.
+
+Generated `dist/` output is gitignored. Extension packages contain only runtime files and license/notice files; tests, plans, agent tooling, documentation, and development dependencies are excluded.
 
 ## Contributing
 
@@ -194,7 +294,7 @@ Before submitting a change:
 npm run check
 ```
 
-If the change affects capture flow, popup behavior, export structure, or dock behavior, also run the Firefox integration test.
+If the change affects capture flow, popup behavior, export structure, or dock behavior, also run the Firefox and Chromium integration tests.
 
 ## License
 

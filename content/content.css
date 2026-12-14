@@ -83,13 +83,18 @@ html.agentsnap-capturing * {
   line-height: 1.35;
   text-align: center;
   pointer-events: none;
+  transition: top 180ms ease, bottom 180ms ease;
+}
+
+.agentsnap-banner-bottom {
+  top: calc(100vh - 58px);
 }
 
 .agentsnap-note-panel {
   position: fixed;
   z-index: 2147483647;
   display: block;
-  padding: 16px;
+  padding: 13px 14px;
   border: 1px solid var(--as-line-2);
   border-radius: 12px;
   background: var(--as-panel);
@@ -137,19 +142,28 @@ html.agentsnap-capturing * {
 }
 
 .agentsnap-note-drag-hint {
+  display: flex;
+  align-items: center;
   color: var(--as-faint);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  cursor: grab;
+}
+
+.agentsnap-note-drag-hint svg {
+  width: 14px;
+  height: 14px;
 }
 
 .agentsnap-note-context {
+  display: inline-block;
   overflow: hidden;
-  margin: 0 0 10px;
-  color: var(--as-gold);
+  max-width: 100%;
+  margin: 0 0 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--as-muted);
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 11px;
+  font-size: 10.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -177,8 +191,8 @@ html.agentsnap-capturing * {
 
 .agentsnap-textarea {
   display: block;
-  min-height: 104px;
-  padding: 10px 11px;
+  min-height: 64px;
+  padding: 9px 10px;
   resize: vertical;
 }
 
@@ -199,34 +213,63 @@ html.agentsnap-capturing * {
   gap: 10px;
 }
 
-.agentsnap-capture-row {
+.agentsnap-note-capture-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-top: 9px;
-  padding: 7px 8px;
-  border: 1px solid var(--as-line);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.025);
+  gap: 4px 8px;
+  margin: 0 0 8px;
 }
 
-.agentsnap-capture-summary {
-  color: var(--as-muted);
-  font-size: 11px;
-  font-weight: 650;
-}
-
-.agentsnap-capture-actions {
+.agentsnap-note-capture-actions {
   display: flex;
+  align-items: center;
   gap: 5px;
 }
 
-.agentsnap-button-small {
-  min-height: 25px;
-  padding: 4px 7px;
-  border-radius: 6px;
+.agentsnap-capture-summary {
+  color: var(--as-faint);
   font-size: 11px;
+}
+
+.agentsnap-note-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.agentsnap-button-ghost {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--as-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.agentsnap-button-ghost:hover {
+  background: var(--as-panel-2);
+  color: var(--as-ink);
+}
+
+.agentsnap-button-ghost:disabled {
+  cursor: wait;
+  opacity: 0.58;
+}
+
+.agentsnap-button-small {
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
 }
 
 .agentsnap-error {
@@ -243,7 +286,7 @@ html.agentsnap-capturing * {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 13px;
+  margin-top: 9px;
 }
 
 .agentsnap-button {
@@ -284,10 +327,11 @@ html.agentsnap-capturing * {
 }
 
 .agentsnap-hint {
-  margin-top: 9px;
+  margin-top: 5px;
   color: var(--as-faint);
-  font-size: 11px;
-  text-align: right;
+  font-size: 10px;
+  text-align: left;
+  opacity: 0.75;
 }
 
 .agentsnap-save-success {
