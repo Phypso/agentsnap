@@ -38,9 +38,13 @@ It is built for workflows where a person tests a web app visually, then hands st
 
 ## Installation
 
-### From addons.mozilla.org
+### Firefox: addons.mozilla.org
 
-Once the public listing is available, install AgentSnap from its Firefox Add-ons page.
+Install AgentSnap from its [Firefox Add-ons page](https://addons.mozilla.org/en-CA/firefox/addon/agentsnap/).
+
+### Chromium: Chrome Web Store
+
+Install AgentSnap from its [Chrome Web Store page](https://chromewebstore.google.com/detail/agentsnap/bcmlpkkfdadfeadihgbgdhoanhmbmifd?pli=1).
 
 ### From a signed xpi
 
@@ -59,7 +63,7 @@ Temporary installations disappear when Firefox restarts.
 
 ### Chromium development installation
 
-A Chrome Web Store listing is not available yet. For local Chromium development:
+For local Chromium development:
 
 1. Install dependencies with `npm install`.
 2. Build the package with `npm run build:chromium`.
