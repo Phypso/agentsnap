@@ -8,9 +8,9 @@ It is built for workflows where a person tests a web app visually, then hands st
 
 ## Product tour
 
-[![Watch the AgentSnap 1.2.0 tour (77 seconds)](assets/agentsnap-tour-poster.jpg)](assets/agentsnap-tour.mp4)
+[![Watch the AgentSnap 1.2.0 tour (77 seconds)](assets/agentsnap-tour-poster.jpg)](https://github.com/Phypso/agentsnap/releases/latest/download/agentsnap-tour.mp4)
 
-*Click to watch the 77 second tour.*
+*Click to download and watch the 77 second tour.*
 
 | Region capture | Element capture |
 | --- | --- |
