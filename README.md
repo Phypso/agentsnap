@@ -8,6 +8,10 @@ It is built for workflows where a person tests a web app visually, then hands st
 
 ## Product tour
 
+[![Watch the AgentSnap 1.2.0 tour (77 seconds)](assets/agentsnap-tour-poster.jpg)](assets/agentsnap-tour.mp4)
+
+*Click to watch the 77 second tour.*
+
 | Region capture | Element capture |
 | --- | --- |
 | ![AgentSnap region capture presentation](assets/01_agentsnap-custom-region.png) | ![AgentSnap element capture presentation](assets/02_agentsnap-dom-region.png) |
