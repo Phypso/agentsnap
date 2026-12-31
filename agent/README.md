@@ -1,28 +1,41 @@
-# AgentSnap local agent tooling
+# agentsnap-mcp
 
-This directory is the single home for AgentSnap's local agent handoff tooling: the inbox, CLI, localhost bridge, MCP server, and agent instructions. It is not extension runtime code and is excluded from browser extension packages.
-
-The handoff flow is local-only:
+Local agent tooling for the [AgentSnap](https://github.com/Phypso/agentsnap) browser extension: an MCP server, a localhost bridge, a file-backed inbox and a CLI. Everything stays on your computer.
 
 ```text
 AgentSnap extension
-  -> POST to the localhost bridge with a bearer token
-  -> payload files written under the agent inbox
-  -> one small metadata event appended to events.jsonl
-  -> an agent waiting in the CLI or MCP client returns and reads the payload
+  <-> localhost bridge (bearer token)
+  <-> local inbox folder
+  <-> your agent, over MCP or the CLI
 ```
-
-The browser extension never imports or bundles files from this directory. It talks only to the localhost bridge after the user configures it.
 
 ## Install
 
-From the repository root:
+Node.js 18 or newer is required.
 
-```powershell
-npm install
+```bash
+claude mcp add agentsnap -- npx -y agentsnap-mcp
 ```
 
-Node.js 18 or newer is required. The MCP server uses `@modelcontextprotocol/sdk` 1.32.2 and `zod`, pinned in the root `package.json`.
+For other MCP clients, add a stdio server with the command `npx` and the arguments `-y agentsnap-mcp`. `npx agentsnap-mcp setup` does the Claude Code registration for you.
+
+The MCP server starts the bridge itself, on the first free port of `47821`, `38123` and `27183`. With several agent sessions open, one of them holds the bridge and another takes over when it exits. All of them share the inbox.
+
+## Pair the extension
+
+1. Ask your agent to pair AgentSnap (or run `npx agentsnap-mcp pair` while an agent or bridge is running).
+2. Open AgentSnap's settings, section **Agent**, and type the 6-digit code.
+
+The code works once, for 2 minutes, with a few attempts, and only from a browser extension. The browser stays paired after restarts.
+
+## Waking an idle agent
+
+The bridge cannot push into a session that has finished its turn. Two ways around it:
+
+- **Background wait (any agent that can run background commands).** The agent runs `npx agentsnap-mcp inbox wait --timeout 600 --json` in the background. When the command exits, the session continues.
+- **Claude Code hook.** `npx agentsnap-mcp setup --hook`, run in your project, adds a `PostToolUse` hook with `asyncRewake` to `.claude/settings.local.json`. After the agent uses an AgentSnap tool, the hook waits in the background for up to an hour and wakes the session when the browser sends something. It only fires in sessions where the agent has used AgentSnap, and only for sessions opened in that project folder. In our tests (Claude Code 2.1.358) it woke an idle session in the terminal, but not in the Claude desktop app: use the background wait there.
+
+Without either, send your agent any message and it can read the inbox.
 
 ## Inbox location
 
@@ -53,62 +66,32 @@ agent-inbox/
 
 ## Configure the bridge
 
-Copy `agent/.env.example` to `agent/.env` when you want stable local settings. `agent/.env` is gitignored; never commit real tokens.
+Nothing needs configuring. To override the defaults, set these in the environment or in an env file named by `AGENTSNAP_ENV_FILE` (in a source checkout, `agent/.env`, copied from `agent/.env.example`):
 
 ```dotenv
 AGENTSNAP_INBOX_DIR=C:\Users\you\AppData\Local\AgentSnap\agent-inbox
-AGENTSNAP_BRIDGE_URL=http://127.0.0.1:47821
-# Optional granular overrides, which take precedence over URL parts:
+AGENTSNAP_BRIDGE_PORT=47821
+# AGENTSNAP_BRIDGE_URL=http://127.0.0.1:47821
 # AGENTSNAP_BRIDGE_HOST=127.0.0.1
-# AGENTSNAP_BRIDGE_PORT=47821
-AGENTSNAP_BRIDGE_TOKEN=replace-with-a-long-random-token
+# AGENTSNAP_BRIDGE_TOKEN=replace-with-a-long-random-token
+# AGENTSNAP_NO_BRIDGE=1
 ```
 
-All keys are optional. With no `.env` or empty values, the bridge keeps the current behavior: platform inbox, `127.0.0.1`, an OS-assigned port, and a generated token.
+`AGENTSNAP_BRIDGE_URL` must be an HTTP loopback origin on `127.0.0.1`, `localhost`, or `::1`, with no credentials, path, query, or fragment. Host and port variables override its parts. Process variables override the env file, and CLI flags override both.
 
-`AGENTSNAP_BRIDGE_URL` must be an HTTP loopback origin on `127.0.0.1`, `localhost`, or `::1`, with no credentials, path, query, or fragment. It supplies the default host and port; `AGENTSNAP_BRIDGE_HOST` and `AGENTSNAP_BRIDGE_PORT` can override those parts. Process environment variables override `.env`, and explicit CLI flags override both. Set `AGENTSNAP_ENV_FILE` to use an alternate env file path.
+Without a configured token, one is generated once and kept in the inbox folder (`bridge-token`). Treat it as a local secret.
 
-Treat the token as a local secret. It is required on every ingest request, is never printed by the bridge log output, and must not be committed or shared.
+With a custom port, pairing cannot find the bridge by itself: in the extension settings, open **Connect with a bridge token instead**.
 
-## Start the bridge
+To run the bridge without an MCP client:
 
-From the repository root:
-
-```powershell
-npm run agent:bridge
+```bash
+npx agentsnap-mcp bridge start --port 47821
 ```
-
-or:
-
-```powershell
-node agent/src/cli.js bridge start --port 0
-```
-
-Port `0` asks the operating system for a free localhost port. The bridge writes `connection.json` in the inbox. That file contains the bridge URL and bearer token to paste into the AgentSnap popup under **Agent inbox settings**.
-
-Useful command-line overrides:
-
-```powershell
-node agent/src/cli.js bridge start --port 0 --inbox D:\path\to\inbox
-node agent/src/cli.js bridge start --port 47821 --token "long-random-token"
-node agent/src/cli.js bridge start --url http://127.0.0.1:47821
-node agent/src/cli.js bridge start --host localhost --port 47821
-```
-
-## Send from the extension
-
-1. Start the bridge.
-2. Open the AgentSnap popup in Firefox.
-3. Open the overflow menu and choose **Agent inbox settings**.
-4. Paste the bridge URL and token from `connection.json`.
-5. Save the settings.
-6. Choose **Send to agent** from the overflow menu.
-
-Auto-send is off by default. If enabled, newly saved or updated issue captures are sent in the background. A bridge failure never blocks capture completion.
 
 ## CLI
 
-The CLI is the fallback for agents that do not have the MCP server configured.
+The CLI is the fallback for agents that do not have the MCP server configured. In a source checkout, `node agent/src/cli.js` is the same as `npx agentsnap-mcp`.
 
 ```powershell
 node agent/src/cli.js inbox check --recent --limit 20 --json
@@ -133,27 +116,18 @@ Every command accepts `--inbox <dir>` for a one-command override. `AGENTSNAP_INB
 
 Always use bounded waits. Do not wait forever. Use `inbox check --recent` for existing backlog before starting a wait.
 
-## MCP server
+## MCP tools
 
-The MCP server exposes the same inbox over stdio.
-
-Direct command:
-
-```powershell
-node C:\path\to\agentsnap\agent\src\mcp-server.mjs
-```
-
-Configure MCP clients to launch that direct `node` command. Do not use `npm run agent:mcp` as the client command unless the client suppresses npm's own stdout banners, because MCP stdio requires clean JSON-RPC output. The npm script is intended for discoverability and manual smoke checks.
-
-If the inbox is not the default, `agent/.env`, `AGENTSNAP_INBOX_DIR`, or the MCP server's `AGENTSNAP_INBOX_DIR` environment setting can point the server at it.
-
-### Tools
-
-- `agentsnap_status`: inbox path, event count, latest event, and non-secret bridge metadata.
+- `agentsnap_status`: inbox path, bridge address, event count and latest event.
+- `agentsnap_pair`: create a pairing code.
 - `agentsnap_list_events`: recent event metadata, newest first, with `limit`, `since`, and `type` filters.
-- `agentsnap_wait_for_event`: bounded wait for new events only. The timeout is capped at 55 seconds for MCP client compatibility.
+- `agentsnap_wait_for_event`: bounded wait for new events only, capped at 55 seconds.
 - `agentsnap_get_event`: one event plus its payload file list.
 - `agentsnap_read_payload_file`: reads a whitelisted payload file: `payload.json`, `issues.json`, `ISSUES.md`, `AGENT_PROMPT.md`, `FIX_PROCESS.md`, or `assets/*.png`.
+- `agentsnap_update_issue`: show the user `seen`, `working` or `fixed`. `fixed` asks them to check it.
+- `agentsnap_ask`: ask a short question on the user's page.
+- `agentsnap_request_evidence`: ask for CSS, HTML, console, network or environment data that was left out.
+- `agentsnap_wait_for_reply`: bounded wait for the answer to a question, evidence request or fix check.
 
 ### Resources and prompt
 
@@ -170,7 +144,8 @@ Prompt:
 ## Security model
 
 - The bridge binds only to loopback hosts: `127.0.0.1`, `localhost`, or `::1`.
-- Every ingest or health request requires the bearer token.
+- Every request requires the bearer token, except pairing, which needs the one-time code and an extension origin.
+- Evidence the user left out is only sent when they accept the request.
 - Payload file paths are sanitized. Absolute paths, parent traversal, backslashes, and unsafe characters are rejected.
 - Payload files are written before the event is appended, so consumers never see an event for a half-written payload.
 - Text payloads are capped at 8 MiB per file, screenshots at 8 MiB per file, and complete payloads at 24 MiB. If the total cap is exceeded, screenshot assets are omitted with an explicit `assetsOmitted` warning instead of failing the whole send.

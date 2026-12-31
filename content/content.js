@@ -1,4 +1,4 @@
-/* global browser, AgentSnapSelectors, AgentSnapScreenshot */
+/* global browser, AgentSnapSelectors, AgentSnapScreenshot, AgentSnapSettings, AgentSnapRedact, AgentSnapViewer, AgentSnapCovers, AgentSnapPrompts */
 
 (function initAgentSnapContent() {
   if (window.__agentSnapContentLoaded) return;
@@ -19,6 +19,9 @@
     noteOpen: false,
     preparingCapture: false,
     captureSequence: 0,
+    evidence: null,
+    evidenceChosen: false,
+    hidden: null,
     screenshotDataUrl: null,
     screenshotError: null,
     captureViewport: null,
@@ -37,6 +40,9 @@
 
   const DOCK_POSITION_KEY = "agentsnapDockPosition";
   const DOCK_HIDDEN_KEY = "agentsnapDockHidden";
+  const ZONES_KEY = "agentsnapZones";
+  const AGENT_POLL_MS = 8000;
+  const zoneState = { active: false, start: null };
   const dockState = {
     root: null,
     tooltip: null,
@@ -314,6 +320,8 @@
 
   function startCapture(mode, options = {}) {
     cancelCapture();
+    AgentSnapPrompts.close();
+    stopZonePick();
     ensureOverlay();
     state.active = true;
     state.mode = mode === "region" ? "region" : "element";
@@ -321,6 +329,7 @@
     state.appendProjectId = options.projectId || null;
     state.appendEntryId = options.entryId || null;
     setDockHidden(true);
+    AgentSnapCovers.showAuto(true);
     document.documentElement.classList.add("agentsnap-capturing");
     addListeners();
     showBanner(
@@ -398,7 +407,7 @@
   }
 
   function buildCaptureItem(rect) {
-    return {
+    const capture = {
       type: state.mode,
       url: window.location.href,
       pageTitle: document.title,
@@ -407,10 +416,18 @@
       viewport: state.captureViewport || currentViewport(),
       element: state.mode === "element" ? buildElementMetadata(state.selectedElement) : null,
       environment: buildEnvironment(),
-      diagnostics: buildDiagnostics(),
-      screenshotDataUrl: state.screenshotDataUrl,
-      screenshotError: state.screenshotError
+      diagnostics: buildDiagnostics()
     };
+    const secrets = state.hidden ? state.hidden.secrets : new Set();
+    const autoHide = state.hidden ? state.hidden.autoHide : {};
+    /* Addresses keep long hashes, or the page could not be opened again. */
+    capture.url = AgentSnapRedact.redactText(capture.url, { emails: autoHide.emails }, secrets);
+    for (const key of ["pageTitle", "element", "diagnostics"]) {
+      capture[key] = AgentSnapRedact.redactValue(capture[key], autoHide, secrets);
+    }
+    capture.screenshotDataUrl = state.screenshotDataUrl;
+    capture.screenshotError = state.screenshotError;
+    return capture;
   }
 
   async function finishAppendedCapture(capture) {
@@ -439,7 +456,8 @@
       return;
     }
     state.draftCaptures.push(capture);
-    openNotePanel(rect);
+    await loadEvidenceDefaults();
+    if (state.active) openNotePanel(rect);
   }
 
   async function prepareSelectedCapture(rect, screenshotRect) {
@@ -454,6 +472,15 @@
     setHighlight(null, false);
     setRegionBox(null, false);
     hideBanner();
+    state.hidden = null;
+    try {
+      const settings = await browser.runtime.sendMessage({ type: "agentsnap:get-settings" });
+      const autoHide = settings && settings.ok ? settings.settings.autoHide : { passwords: true, emails: true, cards: true, tokens: true };
+      state.hidden = { ...AgentSnapCovers.snapshot(), autoHide };
+    } catch (error) {
+      state.screenshotError = error.message || String(error);
+    }
+    AgentSnapCovers.setCaptureHidden(true);
     await waitForPaint();
 
     browser.runtime.sendMessage({ type: "agentsnap:get-network-diagnostics" }).then((response) => {
@@ -477,17 +504,20 @@
         throw new Error("Screenshot capture returned no image");
       }
       if (sequence !== state.captureSequence || !state.active) return;
-      state.screenshotDataUrl = await AgentSnapScreenshot.cropScreenshotDataUrl(
+      if (!state.hidden) throw new Error("Screenshot skipped: sensitive content could not be checked");
+      const cropped = await AgentSnapScreenshot.cropScreenshotDataUrl(
         response.rawScreenshotDataUrl,
         plainRect(screenshotRect),
         state.captureViewport
       );
+      state.screenshotDataUrl = await AgentSnapCovers.paint(cropped, plainRect(screenshotRect), state.hidden.boxes);
       if (sequence !== state.captureSequence || !state.active) return;
     } catch (error) {
       if (sequence !== state.captureSequence || !state.active) return;
       state.screenshotError = error.message || String(error);
     }
 
+    AgentSnapCovers.setCaptureHidden(false);
     if (sequence !== state.captureSequence || !state.active) return;
     state.preparingCapture = false;
     completeSelectedCapture(rect);
@@ -495,7 +525,7 @@
 
   function clampNotePosition(x, y, panel) {
     const width = panel.offsetWidth || Math.min(360, window.innerWidth - 16);
-    const height = panel.offsetHeight || 260;
+    const height = panel.offsetHeight || 340;
     return {
       x: clamp(x, 8, Math.max(8, window.innerWidth - width - 8)),
       y: clamp(y, 8, Math.max(8, window.innerHeight - height - 8))
@@ -508,7 +538,7 @@
     let position = state.notePosition;
 
     if (!position) {
-      const estimatedHeight = 260;
+      const estimatedHeight = 340;
       let left = rect.x + rect.width + 12;
       if (left + panelWidth > window.innerWidth - 8) left = rect.x - panelWidth - 12;
       if (left < 8) left = clamp(rect.x, 8, Math.max(8, window.innerWidth - panelWidth - 8));
@@ -556,19 +586,17 @@
     document.removeEventListener("pointerup", endNoteDrag, true);
   }
 
-  function latestCaptureContext(rect) {
-    const latest = state.draftCaptures[state.draftCaptures.length - 1];
-    if (!latest) {
-      return state.mode === "element" && state.selectedElement
-        ? elementDisplayName(state.selectedElement)
-        : `${Math.round(rect.width)} x ${Math.round(rect.height)} region`;
+  async function loadEvidenceDefaults() {
+    if (state.evidenceChosen) return;
+    try {
+      const response = await browser.runtime.sendMessage({ type: "agentsnap:get-state" });
+      state.evidence = AgentSnapSettings.projectEvidence(response.settings, response.activeProject);
+    } catch (_error) {
+      state.evidence = AgentSnapSettings.projectEvidence(null, null);
     }
-    if (latest.type === "element" && latest.element) return latest.element.displayName;
-    return `${Math.round(latest.rect.width)} x ${Math.round(latest.rect.height)} region`;
   }
 
-  function beginAdditionalCapture(mode, noteInput) {
-    state.draftNote = noteInput.value;
+  function beginAdditionalCapture(mode) {
     if (state.notePanel) state.notePanel.remove();
     state.notePanel = null;
     state.noteOpen = false;
@@ -581,6 +609,74 @@
         ? "AgentSnap: click another element for this issue - Esc cancels"
         : "AgentSnap: drag another region for this issue - Esc cancels"
     );
+  }
+
+  async function annotateDraft(capture, refresh) {
+    const result = await AgentSnapViewer.open({ image: capture.screenshotDataUrl, strokes: capture.strokes });
+    if (!result) return;
+    capture.strokes = result.strokes;
+    capture.annotatedDataUrl = result.annotated;
+    if (result.clean) capture.screenshotDataUrl = result.clean;
+    refresh();
+  }
+
+  function thumbnailRow(refresh) {
+    const box = createElement("div", "agentsnap-thumbs");
+    state.draftCaptures.forEach((capture, index) => {
+      const picture = createElement("button", "agentsnap-thumb-picture");
+      picture.type = "button";
+      picture.title = "Enlarge and draw";
+      picture.setAttribute("aria-label", `Open capture ${index + 1}`);
+      const image = capture.annotatedDataUrl || capture.screenshotDataUrl;
+      if (image) {
+        const preview = createElement("img");
+        preview.src = image;
+        preview.alt = "";
+        picture.appendChild(preview);
+        picture.addEventListener("click", () => annotateDraft(capture, refresh));
+      } else {
+        picture.textContent = "No image";
+        picture.title = capture.screenshotError || "No screenshot";
+      }
+      const remove = createElement("button", "agentsnap-thumb-remove", "×");
+      remove.type = "button";
+      remove.title = "Remove capture";
+      remove.setAttribute("aria-label", `Remove capture ${index + 1}`);
+      remove.addEventListener("click", () => {
+        state.draftCaptures.splice(index, 1);
+        refresh();
+      });
+      const thumb = createElement("div", "agentsnap-thumb");
+      thumb.append(picture, remove);
+      box.appendChild(thumb);
+    });
+    const pair = createElement("div", "agentsnap-add-pair");
+    for (const [mode, label] of [["element", "+ Element"], ["region", "+ Region"]]) {
+      const button = createElement("button", "", label);
+      button.type = "button";
+      button.dataset.add = mode;
+      button.addEventListener("click", () => beginAdditionalCapture(mode));
+      pair.appendChild(button);
+    }
+    box.appendChild(pair);
+    return box;
+  }
+
+  function draftChips() {
+    const row = createElement("div", "agentsnap-chips");
+    for (const kind of AgentSnapSettings.EVIDENCE_KINDS) {
+      const chip = createElement("button", "agentsnap-chip", AgentSnapSettings.EVIDENCE_LABELS[kind]);
+      chip.type = "button";
+      chip.dataset.kind = kind;
+      chip.setAttribute("aria-pressed", String(Boolean(state.evidence[kind])));
+      chip.addEventListener("click", () => {
+        state.evidence[kind] = !state.evidence[kind];
+        state.evidenceChosen = true;
+        chip.setAttribute("aria-pressed", String(state.evidence[kind]));
+      });
+      row.appendChild(chip);
+    }
+    return row;
   }
 
   function openNotePanel(rect) {
@@ -604,9 +700,6 @@
     header.append(title, dragHint);
     header.addEventListener("pointerdown", (event) => beginNoteDrag(event, panel));
 
-    const context = createElement("div", "agentsnap-note-context");
-    context.textContent = latestCaptureContext(rect);
-
     const noteInput = createElement("textarea", "agentsnap-textarea");
     noteInput.rows = 3;
     noteInput.required = true;
@@ -617,32 +710,41 @@
       state.draftNote = noteInput.value;
     });
 
-    const captureCount = state.draftCaptures.length;
-    const captureSummary = createElement("span", "agentsnap-capture-summary", `${captureCount} capture${captureCount === 1 ? "" : "s"} attached`);
-    const addElementButton = createElement("button", "agentsnap-button-ghost agentsnap-button-small", "+ Element");
-    addElementButton.type = "button";
-    addElementButton.addEventListener("click", () => beginAdditionalCapture("element", noteInput));
-    const addRegionButton = createElement("button", "agentsnap-button-ghost agentsnap-button-small", "+ Region");
-    addRegionButton.type = "button";
-    addRegionButton.addEventListener("click", () => beginAdditionalCapture("region", noteInput));
-    const captureActions = createElement("div", "agentsnap-note-capture-actions");
-    captureActions.append(addElementButton, addRegionButton);
-    const captureRow = createElement("div", "agentsnap-note-capture-row");
-    captureRow.append(captureSummary, captureActions);
-
     const error = createElement("div", "agentsnap-error");
     error.style.display = "none";
 
-    const hint = createElement("div", "agentsnap-hint", "Enter saves · Shift+Enter newline");
+    const hiddenCount = createElement("span", "agentsnap-hidden-count");
+    const updateHiddenCount = () => {
+      const count = AgentSnapCovers.count();
+      hiddenCount.textContent = count ? `${count} field${count === 1 ? "" : "s"} hidden` : "";
+    };
+    updateHiddenCount();
 
     const cancelButton = createElement("button", "agentsnap-button agentsnap-button-secondary agentsnap-button-small", "Cancel");
     cancelButton.type = "button";
     const saveButton = createElement("button", "agentsnap-button agentsnap-button-primary agentsnap-button-small", "Save issue");
     saveButton.type = "submit";
     const footer = createElement("div", "agentsnap-note-footer");
-    footer.append(cancelButton, saveButton);
+    footer.append(hiddenCount, cancelButton, saveButton);
 
-    panel.append(header, context, captureRow, noteInput, hint, error, footer);
+    const slot = createElement("div");
+    const refresh = () => {
+      slot.textContent = "";
+      slot.append(thumbnailRow(refresh));
+      saveButton.disabled = state.draftCaptures.length === 0;
+    };
+    refresh();
+
+    panel.append(
+      header,
+      slot,
+      createElement("span", "agentsnap-label", "What is wrong?"),
+      noteInput,
+      createElement("span", "agentsnap-label", "Attach for the agent"),
+      draftChips(),
+      error,
+      footer
+    );
     positionNotePanel(panel, rect);
     state.root.appendChild(panel);
     state.notePanel = panel;
@@ -656,6 +758,7 @@
     });
     panel.addEventListener("submit", (event) => {
       event.preventDefault();
+      if (saveButton.disabled) return;
       saveCapture({ noteInput, saveButton, error });
     });
 
@@ -951,6 +1054,7 @@
   function collectIssuePayload(fields) {
     return {
       note: fields.noteInput.value.trim(),
+      evidence: state.evidence,
       captures: state.draftCaptures
     };
   }
@@ -1033,7 +1137,13 @@
     document.documentElement.classList.remove("agentsnap-capturing");
     if (state.root) state.root.remove();
     setDockHidden(false);
+    AgentSnapViewer.close();
+    AgentSnapCovers.showAuto(false);
+    AgentSnapCovers.setCaptureHidden(false);
 
+    state.evidence = null;
+    state.evidenceChosen = false;
+    state.hidden = null;
     state.active = false;
     state.mode = null;
     state.sessionType = "new";
@@ -1088,6 +1198,10 @@
     } else if (name === "region") {
       svg.appendChild(svgNode("rect", { x: "4", y: "5", width: "16", height: "14", rx: "2", "stroke-dasharray": "4 3" }));
       addPath("M8 9h8M8 13h5");
+    } else if (name === "zone") {
+      addPath("M3 3l18 18M10.6 6.2A9 9 0 0 1 12 6c5 0 9 6 9 6a17 17 0 0 1-2.6 3M6.5 7.6C4.3 9.2 3 12 3 12s4 6 9 6a9 9 0 0 0 3.5-.7");
+    } else if (name === "close") {
+      addPath("M6 6l12 12M18 6 6 18");
     } else if (name === "export") {
       addPath("M12 4v10m0 0 4-4m-4 4-4-4");
       addPath("M5 17v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2");
@@ -1103,7 +1217,9 @@
     const help = {
       element: ["Capture DOM element", "Click a page element, then explain what is wrong. AgentSnap stores its selector, XPath, DOM context, and cropped screenshot."],
       region: ["Capture region", "Drag a rectangle around a visible issue, then explain what is wrong. Useful when the problem is not one clean DOM element."],
-      export: ["Export project zip", "Download a zip containing ISSUES.md and every referenced screenshot for the active project."]
+      zone: ["Hide a zone", "Drag over anything private. It stays covered in every capture on this site until you remove it."],
+      export: ["Export project zip", "Download a zip containing ISSUES.md and every referenced screenshot for the active project."],
+      close: ["Close", "Closes these buttons. Turn them back on from the AgentSnap popup."]
     };
     return help[action];
   }
@@ -1120,7 +1236,8 @@
     grip.addEventListener("pointerdown", beginDockDrag);
     root.appendChild(grip);
 
-    for (const action of ["element", "region", "export"]) {
+    for (const action of ["element", "region", "zone", "export", "close"]) {
+      if (action === "close") root.appendChild(createElement("span", "agentsnap-dock-separator"));
       const [label] = dockHelp(action);
       const button = createElement("button", "agentsnap-dock-button");
       button.type = "button";
@@ -1303,13 +1420,36 @@
     return refreshDockProject().then(() => ({ applied: true, hidden: false }));
   }
 
+  async function closeDock() {
+    try {
+      await browser.runtime.sendMessage({ type: "agentsnap:set-dock-hidden", hidden: true });
+      applyDockVisibility(true);
+      showPageToast("Dock closed. Turn it back on from the AgentSnap popup.");
+    } catch (error) {
+      showPageToast(error.message || String(error), true);
+    }
+  }
+
+  /* Clicking the dock on a linked website selects that website's project. */
+  function followSite() {
+    return browser.runtime.sendMessage({ type: "agentsnap:get-state", url: window.location.href }).catch(() => {});
+  }
+
   function handleDockAction(action, button) {
     hideDockTooltip();
-    if (action === "export") {
-      exportFromDock(button);
+    if (action === "close") {
+      closeDock();
       return;
     }
-    startCapture(action);
+    if (action === "zone") {
+      if (zoneState.active) stopZonePick();
+      else startZonePick();
+      return;
+    }
+    followSite().then(() => {
+      if (action === "export") exportFromDock(button);
+      else startCapture(action);
+    });
   }
 
   async function refreshDockProject() {
@@ -1334,6 +1474,7 @@
     loadDockSettings().then(refreshDockProject).catch(() => {});
     browser.storage.onChanged.addListener((changes, area) => {
       if (area !== "local") return;
+      if (changes[ZONES_KEY] || changes.agentsnapSettings) AgentSnapCovers.load().catch(() => {});
       if (changes[DOCK_POSITION_KEY] && !dockState.dragging) {
         dockState.position = changes[DOCK_POSITION_KEY].newValue || null;
         applyDockPosition(dockState.position);
@@ -1346,18 +1487,178 @@
     });
   }
 
-  initDock();
+  function markZoneButton(pressed) {
+    const button = dockState.root && dockState.root.querySelector("[data-dock-action='zone']");
+    if (button) button.setAttribute("aria-pressed", String(pressed));
+  }
 
-  browser.runtime.onMessage.addListener((message) => {
-    if (!message || typeof message.type !== "string") return undefined;
-    if (message.type === "agentsnap:set-dock-visibility") {
-      return applyDockVisibility(message.hidden);
+  function zoneRect(event) {
+    return normalizeRegion(zoneState.start.x, zoneState.start.y, event.clientX, event.clientY);
+  }
+
+  function onZoneEvent(event) {
+    if (event.type === "keydown") {
+      if (event.key !== "Escape") return;
+      stopEvent(event);
+      stopZonePick();
+      return;
     }
-    if (message.type !== "agentsnap:start-capture") return undefined;
-    startCapture(message.mode, {
+    if (eventInsideAgentSnap(event)) return;
+    stopEvent(event);
+    if (event.type === "mousedown" && event.button === 0) {
+      zoneState.start = { x: event.clientX, y: event.clientY };
+    } else if (event.type === "mousemove" && zoneState.start) {
+      setRegionBox(zoneRect(event), true);
+    } else if (event.type === "mouseup" && zoneState.start) {
+      const rect = zoneRect(event);
+      zoneState.start = null;
+      setRegionBox(null, false);
+      if (rect.width < 4 || rect.height < 4) return;
+      browser.runtime.sendMessage({ type: "agentsnap:add-zone", zone: AgentSnapCovers.describeZone(rect) })
+        .then((response) => {
+          if (!response || !response.ok) throw new Error(response && response.error ? response.error : "Zone not saved");
+          return AgentSnapCovers.load();
+        })
+        .catch((error) => showPageToast(error.message || String(error), true));
+    }
+  }
+
+  const ZONE_EVENTS = ["mousedown", "mousemove", "mouseup", "click", "keydown"];
+
+  function startZonePick() {
+    if (state.active) cancelCapture();
+    ensureOverlay();
+    zoneState.active = true;
+    document.documentElement.classList.add("agentsnap-capturing");
+    for (const type of ZONE_EVENTS) document.addEventListener(type, onZoneEvent, true);
+    showBanner("Drag over what to hide · Esc when done");
+    markZoneButton(true);
+  }
+
+  function stopZonePick() {
+    if (!zoneState.active) return;
+    zoneState.active = false;
+    zoneState.start = null;
+    document.documentElement.classList.remove("agentsnap-capturing");
+    for (const type of ZONE_EVENTS) document.removeEventListener(type, onZoneEvent, true);
+    hideBanner();
+    setRegionBox(null, false);
+    markZoneButton(false);
+  }
+
+  function showRequest(request, project) {
+    if (request.kind === "evidence") {
+      AgentSnapPrompts.showEvidence(request);
+    } else if (request.kind === "question") {
+      AgentSnapPrompts.showQuestion(request);
+    }
+  }
+
+  /* While the page is visible, show what the agent is waiting on for this site. */
+  async function pollAgent() {
+    if (document.visibilityState !== "visible" || window !== window.top) return;
+    if (state.active || zoneState.active || AgentSnapPrompts.busy()) return;
+    const sync = await browser.runtime.sendMessage({ type: "agentsnap:agent-sync" });
+    if (!sync || !sync.ok || sync.agent.requests.length === 0) return;
+    const stored = await browser.runtime.sendMessage({ type: "agentsnap:get-state" });
+    if (!stored || !stored.ok) return;
+    for (const request of sync.agent.requests) {
+      if (AgentSnapPrompts.dismissed(request.id)) continue;
+      const project = stored.projects.find((item) => item.id === request.projectId);
+      const entry = project && project.entries.find((item) => item.id === request.entryId);
+      if (!entry) continue;
+      const here = AgentSnapSettings.samePage(entry.firstUrl, window.location.href) ||
+        (project.website && project.website === AgentSnapSettings.siteOf(window.location.href));
+      if (request.kind === "verify") {
+        /* Judging a fix only makes sense on the page the issue was taken from. */
+        if (!AgentSnapSettings.samePage(entry.firstUrl, window.location.href)) continue;
+        const details = await browser.runtime.sendMessage({ type: "agentsnap:get-verify-details", projectId: project.id, entryId: entry.id });
+        if (!details || !details.ok || state.active || zoneState.active || AgentSnapPrompts.busy()) return;
+        AgentSnapPrompts.showVerify({ ...details, request, unasked: true });
+        return;
+      }
+      if (!here) continue;
+      showRequest(request, project);
+      return;
+    }
+  }
+
+  async function showSavedCapture(message) {
+    const response = await browser.runtime.sendMessage({
+      type: "agentsnap:get-capture-images",
       projectId: message.projectId,
       entryId: message.entryId
     });
-    return Promise.resolve({ started: true });
+    if (!response || !response.ok) throw new Error(response && response.error ? response.error : "Capture not found");
+    const capture = response.captures.find((item) => item.id === message.captureId);
+    if (!capture || !capture.clean) throw new Error("This capture has no screenshot");
+    const result = await AgentSnapViewer.open({ image: capture.clean, strokes: capture.strokes });
+    if (!result) return;
+    const saved = await browser.runtime.sendMessage({
+      type: "agentsnap:save-annotation",
+      projectId: message.projectId,
+      entryId: message.entryId,
+      captureId: message.captureId,
+      ...result
+    });
+    if (!saved || !saved.ok) throw new Error(saved && saved.error ? saved.error : "Screenshot not saved");
+    showPageToast("Screenshot saved.");
+  }
+
+  initDock();
+  AgentSnapCovers.init({
+    selectorOf: generateCssSelector,
+    onChange: () => {
+      if (state.noteOpen) openNotePanel(state.draftCaptures.length ? state.draftCaptures[state.draftCaptures.length - 1].rect : { x: 0, y: 0, width: 0, height: 0 });
+    }
+  }).catch(() => {});
+  setInterval(() => pollAgent().catch(() => {}), AGENT_POLL_MS);
+  pollAgent().catch(() => {});
+
+  /* Takes everything AgentSnap drew off the page, including anything left
+     behind by an earlier copy of the extension, then puts the dock back. */
+  function clearOverlays() {
+    AgentSnapPrompts.dismissCurrent();
+    stopZonePick();
+    if (state.active) cancelCapture();
+    AgentSnapViewer.close();
+    removeDock();
+    document.querySelectorAll("[data-agentsnap-ui='true']").forEach((node) => node.remove());
+    document.querySelectorAll(".agentsnap-outlined").forEach((node) => node.classList.remove("agentsnap-outlined"));
+    document.documentElement.classList.remove("agentsnap-capturing");
+    AgentSnapCovers.refresh();
+    return applyDockVisibility(dockState.hidden);
+  }
+
+  browser.runtime.onMessage.addListener((message) => {
+    if (!message || typeof message.type !== "string") return undefined;
+    switch (message.type) {
+      case "agentsnap:clear-overlays":
+        return Promise.resolve(clearOverlays()).then(() => ({ cleared: true }));
+      case "agentsnap:toast":
+        showPageToast(message.message, message.isError);
+        return Promise.resolve({ shown: true });
+      case "agentsnap:set-dock-visibility":
+        return applyDockVisibility(message.hidden);
+      case "agentsnap:start-capture":
+        startCapture(message.mode, { projectId: message.projectId, entryId: message.entryId });
+        return Promise.resolve({ started: true });
+      case "agentsnap:pick-zone":
+        startZonePick();
+        return Promise.resolve({ started: true });
+      case "agentsnap:show-viewer":
+        showSavedCapture(message).catch((error) => showPageToast(error.message || String(error), true));
+        return Promise.resolve({ shown: true });
+      case "agentsnap:show-verify":
+        AgentSnapPrompts.showVerify(message);
+        return Promise.resolve({ shown: true });
+      case "agentsnap:show-request":
+        browser.runtime.sendMessage({ type: "agentsnap:get-state" }).then((response) => {
+          showRequest(message.request, response.projects.find((item) => item.id === message.request.projectId));
+        }).catch(() => {});
+        return Promise.resolve({ shown: true });
+      default:
+        return undefined;
+    }
   });
 })();

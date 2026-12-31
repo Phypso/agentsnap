@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AgentSnap settings</title>
+    <link rel="icon" href="../icons/icon-48.png">
+    <link rel="stylesheet" href="../shared/ui.css">
+    <link rel="stylesheet" href="../content/viewer.css">
+    <link rel="stylesheet" href="options.css">
+    <link rel="stylesheet" href="wiki.css">
+  </head>
+  <body>
+    <div class="layout">
+      <nav class="nav" aria-label="Settings sections">
+        <p class="brand"><img src="../icons/icon-48.png" alt="">AgentSnap</p>
+        <a href="#projects" data-section="projects">Projects</a>
+        <a href="#capture" data-section="capture">Capture</a>
+        <a href="#privacy" data-section="privacy">Privacy</a>
+        <a href="#shortcuts" data-section="shortcuts">Shortcuts</a>
+        <a href="#agent" data-section="agent">Agent</a>
+        <a href="#help" data-section="help">Help</a>
+      </nav>
+      <main>
+        <section class="pane" data-panel="projects">
+          <div class="row"><h1 class="grow">Projects</h1><button id="new-project" class="button button-primary button-small" type="button">+ New project</button></div>
+          <p class="muted">All projects are visible from every website.</p>
+          <div class="row" id="new-project-row" hidden>
+            <input id="new-project-name" class="grow" type="text" maxlength="100" placeholder="Project name" aria-label="Project name">
+            <input id="new-project-website" type="text" maxlength="200" placeholder="Website (optional)" aria-label="Website">
+            <button id="create-project" class="button button-primary" type="button">Create</button>
+          </div>
+          <div id="projects"></div>
+        </section>
+
+        <section class="pane" data-panel="capture" hidden>
+          <h1>Capture</h1>
+          <p class="muted">Screenshot, note, address, selector and element text are always sent.</p>
+          <div class="option"><div><b>Attach by default</b><span class="muted">You can still change it on each issue.</span></div><div id="default-evidence"></div></div>
+          <div class="option"><div><b>Floating dock</b><span class="muted">Buttons on the page.</span></div><button id="show-dock" class="toggle" type="button" aria-pressed="true">Show dock</button></div>
+          <div class="option"><div><b>Send new issues automatically</b><span class="muted">As soon as you save.</span></div><button id="auto-send" class="toggle" type="button" aria-pressed="false">Auto-send</button></div>
+        </section>
+
+        <section class="pane" data-panel="privacy" hidden>
+          <h1>Privacy</h1>
+          <p class="muted">Hidden content is covered in screenshots and removed from text, HTML and logs. Automatic detection can miss things, so check a capture before you share it.</p>
+          <div class="option"><div><b>Hide automatically</b></div><div class="toggle-row" id="auto-hide"></div></div>
+          <h2>Saved zones</h2>
+          <p class="muted" id="zones-empty">No saved zones. Use the crossed-eye button on a page to add one.</p>
+          <div id="zones"></div>
+        </section>
+
+        <section class="pane" data-panel="shortcuts" hidden>
+          <h1>Shortcuts</h1>
+          <p class="muted">Changed in your browser's own shortcut page.</p>
+          <div id="shortcuts"></div>
+          <p><button id="change-shortcuts" class="button button-small" type="button">Change shortcuts…</button></p>
+        </section>
+
+        <section class="pane" data-panel="agent" hidden>
+          <h1>Agent</h1>
+          <div class="card connection-card">
+            <div class="row">
+              <span id="agent-dot" class="dot" aria-hidden="true"></span>
+              <div class="grow"><b id="agent-state">Not connected</b><span class="muted" id="agent-url"></span></div>
+              <button id="disconnect" class="button button-small button-danger" type="button" hidden>Disconnect</button>
+            </div>
+          </div>
+          <div id="agent-setup">
+            <div class="card">
+              <span class="label">Install once, in a terminal</span>
+              <div class="row"><code class="grow" id="install-command">claude mcp add agentsnap -- npx -y agentsnap-mcp</code><button id="copy-command" class="button button-small" type="button">Copy</button></div>
+            </div>
+            <div class="card">
+              <label class="label" for="pair-code">Pairing code</label>
+              <p class="muted hint">Ask your agent to pair AgentSnap, then type the code.</p>
+              <div class="row"><input id="pair-code" class="grow code" type="text" inputmode="numeric" maxlength="7" autocomplete="off" placeholder="······"><button id="pair" class="button button-primary" type="button">Pair</button></div>
+            </div>
+          </div>
+          <div class="option"><div><b>Agent may ask for more</b><span class="muted">Shows a prompt on the page. Nothing is sent without your OK.</span></div><button id="agent-may-ask" class="toggle" type="button" aria-pressed="true">Allow asking</button></div>
+          <details>
+            <summary>Connect with a bridge token instead</summary>
+            <label class="label" for="agent-inbox-url">Bridge URL</label>
+            <input id="agent-inbox-url" type="text" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:47821">
+            <label class="label" for="agent-inbox-token">Token</label>
+            <input id="agent-inbox-token" type="password" autocomplete="off" spellcheck="false" placeholder="From connection.json">
+            <p><button id="save-agent-settings" class="button button-small" type="button">Save connection</button></p>
+          </details>
+        </section>
+
+        <section class="wiki" data-panel="help" hidden>
+          <aside class="wiki-side">
+            <div class="wiki-search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
+              <input id="wiki-search" type="text" autocomplete="off" spellcheck="false" placeholder="Search" aria-label="Search the wiki">
+              <kbd id="wiki-hint" title="Press / to search">/</kbd>
+              <button id="wiki-clear" type="button" aria-label="Clear search" title="Clear (Esc)" hidden>×</button>
+            </div>
+            <p class="wiki-count" id="wiki-count" role="status" hidden></p>
+            <nav id="wiki-tree" aria-label="Wiki articles"></nav>
+          </aside>
+          <div>
+            <p class="crumb" id="wiki-crumb"></p>
+<article data-article="overview" data-group="Start here" hidden>
+<h1>Overview</h1>
+<p>AgentSnap turns visual bugs into something a developer or a coding agent can act on. You point at what is wrong on a web page, say why, and AgentSnap records the screenshot together with the technical details needed to find it in the code.</p>
+<h2>The words used here</h2>
+<table>
+<tr><th>Word</th><th>Meaning</th></tr>
+<tr><td>Project</td><td>A list of issues, usually one per application or testing pass.</td></tr>
+<tr><td>Issue</td><td>One problem: your note plus one or more captures.</td></tr>
+<tr><td>Capture</td><td>One screenshot of an element or a region, with its details.</td></tr>
+<tr><td>Evidence</td><td>Optional technical data: CSS, HTML, console, network, environment.</td></tr>
+<tr><td>Agent</td><td>A coding assistant running on your computer, connected through <code>agentsnap-mcp</code>.</td></tr>
+</table>
+<h2>Where things are</h2>
+<ul>
+<li><b>Menu</b> (the toolbar button): pick a project, capture, see issues, send or export.</li>
+<li><b>Floating dock</b> (on the page): element, region, hide a zone, export, close.</li>
+<li><b>Settings</b> (the gear in the menu): projects, capture defaults, privacy, shortcuts, agent, and this wiki.</li>
+</ul>
+<h2>Everything stays with you</h2>
+<p>AgentSnap has no account, no server and no analytics. Data is kept in your browser until you export it, copy it or send it to your own local agent. See <a href="#help/privacy">Privacy and permissions</a>.</p>
+</article>
+
+<article data-article="install" data-group="Start here" hidden>
+<h1>Install and requirements</h1>
+<h2>Requirements</h2>
+<ul>
+<li>Firefox 142 or newer, or a Chromium browser with Manifest V3 (Chrome 111 or newer). Edge, Brave and Opera are expected to work but are not individually verified.</li>
+<li>A normal <code>http</code> or <code>https</code> page.</li>
+<li>Only for agents: Node.js 18 or newer.</li>
+</ul>
+<h2>Get the extension</h2>
+<p>Install it from Firefox Add-ons or the Chrome Web Store.</p>
+<div class="note">Tabs that were open before you installed or updated AgentSnap need a reload.</div>
+<h2>Pages that cannot be captured</h2>
+<p>Browsers stop every extension on their own pages (<code>about:</code>, <code>chrome:</code>) and on extension stores.</p>
+</article>
+
+<article data-article="first-report" data-group="Start here" hidden>
+<h1>Your first report</h1>
+<ol>
+<li>Open the menu and type a project name. Keep <b>Link to (this site)</b> on to have the project selected whenever you are there.</li>
+<li>Press <b>Element</b> or <b>Region</b>.</li>
+<li>Click the broken thing, or drag a rectangle around it.</li>
+<li>Write what you see and what you expected.</li>
+<li>Press <kbd>Enter</kbd> to save.</li>
+<li>Repeat for other problems.</li>
+<li><b>Export zip</b> and give it to anyone, or <b>Send to agent</b>.</li>
+</ol>
+<h2>Writing a useful note</h2>
+<table>
+<tr><th>Weak</th><th>Better</th></tr>
+<tr><td>Button broken</td><td>"Pay now" text is cut off on narrow windows. It should wrap.</td></tr>
+<tr><td>Wrong colour</td><td>The error message is grey. It should be red like the other forms.</td></tr>
+</table>
+</article>
+
+<article data-article="projects" data-group="Capturing" hidden>
+<h1>Projects</h1>
+<p>Create one with <b>+</b> next to the project name in the menu, or <b>+ New project</b> in Settings. Switch with the dropdown.</p>
+<h2>Linking a website</h2>
+<p>A project can be linked to a site such as <code>localhost:3000</code> or <code>shop.example.com</code>. When you open the menu, use a shortcut or use the dock on that site, the project is selected for you. All projects stay visible from every website.</p>
+<div class="note">A page can never switch your project by itself. Only something you press does.</div>
+<h2>Managing projects</h2>
+<p>In <b>Settings &gt; Projects</b>, click a project to open it.</p>
+<table>
+<tr><th>Action</th><th>What it does</th></tr>
+<tr><td>Load</td><td>Makes it the active project.</td></tr>
+<tr><td>Export</td><td>Downloads its zip.</td></tr>
+<tr><td>Issues tab</td><td>Lists issues with their status. <b>Open</b> visits the page.</td></tr>
+<tr><td>Settings tab</td><td>Website, and per-project overrides for evidence and agent questions.</td></tr>
+<tr><td>Copy issues.json</td><td>Puts the structured data on your clipboard.</td></tr>
+<tr><td>Delete project</td><td>Asks twice, then removes its issues and screenshots. There is no undo.</td></tr>
+</table>
+</article>
+
+<article data-article="captures" data-group="Capturing" hidden>
+<h1>Element and region captures</h1>
+<h2>Which one</h2>
+<table>
+<tr><th></th><th>Element</th><th>Region</th></tr>
+<tr><td>How</td><td>Click one thing on the page.</td><td>Drag a rectangle.</td></tr>
+<tr><td>Best for</td><td>A button, field, card or text that looks or behaves wrong.</td><td>Spacing, overlap, alignment, or several things at once.</td></tr>
+<tr><td>Records</td><td>Selector, XPath, attributes, text, parent path, size, viewport.</td><td>Position, size, viewport and page address.</td></tr>
+</table>
+<p>Press <kbd>Esc</kbd> to cancel. The screenshot is cropped to what you picked.</p>
+<h2>How elements are identified</h2>
+<p>AgentSnap prefers stable hooks such as <code>data-testid</code>, <code>data-test</code>, <code>data-cy</code>, ids, roles and names. Generated class names (for example <code>css-1x2y3z</code>) are skipped. XPath and surrounding context are kept as a fallback.</p>
+<h2>Shadow DOM and iframes</h2>
+<ul>
+<li><b>Open shadow roots:</b> fully supported. Selectors show the boundary as <code>&gt;&gt;&gt;</code>.</li>
+<li><b>Closed shadow roots:</b> the host element is captured.</li>
+<li><b>Iframes:</b> things inside them cannot be picked. You can capture the frame itself, or drag a region over it.</li>
+</ul>
+</article>
+
+<article data-article="notes" data-group="Capturing" hidden>
+<h1>Notes and several captures</h1>
+<p>After a capture, the note panel opens. Drag it by its handle if it covers something.</p>
+<table>
+<tr><th>Key</th><th>Effect</th></tr>
+<tr><td><kbd>Enter</kbd></td><td>Save the issue.</td></tr>
+<tr><td><kbd>Shift+Enter</kbd></td><td>New line.</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Cancel.</td></tr>
+</table>
+<h2>Adding captures</h2>
+<p><b>+ Element</b> and <b>+ Region</b> add another capture to the same issue, for example "here" and "compared with here".</p>
+<h2>Thumbnails</h2>
+<p>Each capture appears as a small picture. Click it to view it large and draw on it. The <b>×</b> removes it. An issue keeps at least one capture.</p>
+</article>
+
+<article data-article="drawing" data-group="Capturing" hidden>
+<h1>Drawing and blacking out</h1>
+<p>Click a thumbnail to open the drawing view.</p>
+<table>
+<tr><th>Tool</th><th>Use</th></tr>
+<tr><td>Pen</td><td>Free drawing.</td></tr>
+<tr><td>Arrow</td><td>Point at something.</td></tr>
+<tr><td>Rectangle, circle</td><td>Frame an area.</td></tr>
+<tr><td>Hide</td><td>Black out something private.</td></tr>
+</table>
+<p>There are six colours and two line widths. <b>Undo</b> (<kbd>Ctrl+Z</kbd>) removes the last stroke, <b>Clear</b> removes all of them. <kbd>Esc</kbd> closes without saving.</p>
+<h2>What is kept</h2>
+<p>The screenshot without your drawing is kept next to the marked one, so whoever fixes it can see under your marks. Areas you black out are removed from <b>both</b>.</p>
+</article>
+
+<article data-article="dock" data-group="Capturing" hidden>
+<h1>Floating dock</h1>
+<p>The small bar on the page. From left to right:</p>
+<table>
+<tr><th>Button</th><th>Action</th></tr>
+<tr><td>Dots</td><td>Drag the dock. It remembers its position.</td></tr>
+<tr><td>Element</td><td>Start an element capture.</td></tr>
+<tr><td>Region</td><td>Start a region capture.</td></tr>
+<tr><td>Crossed eye</td><td>Hide a zone. See <a href="#help/hiding">Hiding sensitive content</a>.</td></tr>
+<tr><td>Download</td><td>Export the active project.</td></tr>
+<tr><td>×</td><td>Close the dock.</td></tr>
+</table>
+<p>Bring it back with the <b>Dock</b> button at the top of the menu, or <b>Settings &gt; Capture</b>.</p>
+</article>
+
+<article data-article="issues" data-group="Capturing" hidden>
+<h1>Managing issues</h1>
+<p>The menu lists the active project's issues, newest first, ten per page.</p>
+<h2>Editing</h2>
+<p>The pencil opens an issue: change the note, the evidence or the captures, then <b>Save</b>. The copy button puts that issue on the clipboard as markdown. <b>Delete issue</b> asks you to confirm.</p>
+<h2>Capturing again from another page</h2>
+<p>If you press <b>+ Element</b> or <b>+ Region</b> while on a different page, AgentSnap asks: <b>Open the issue's page</b>, or <b>Capture here</b>.</p>
+<h2>Status labels</h2>
+<table>
+<tr><th>Label</th><th>Meaning</th></tr>
+<tr><td>Not sent / Sent</td><td>Whether your agent has it.</td></tr>
+<tr><td>Seen by agent</td><td>It was read.</td></tr>
+<tr><td>Working on it</td><td>A fix is in progress.</td></tr>
+<tr><td>Agent asks</td><td>A question or evidence request is waiting for you.</td></tr>
+<tr><td>Fixed by agent</td><td>Waiting for you to check.</td></tr>
+<tr><td>Verified</td><td>You confirmed the fix.</td></tr>
+<tr><td>Still broken</td><td>You said it is not fixed.</td></tr>
+</table>
+</article>
+
+<article data-article="evidence" data-group="What gets sent" hidden>
+<h1>Evidence</h1>
+<h2>Always included</h2>
+<p>Screenshot, your note, page address and title, selector and XPath, element text, attributes, position and viewport.</p>
+<h2>Optional, off by default</h2>
+<table>
+<tr><th>Toggle</th><th>Adds</th><th>Useful when</th></tr>
+<tr><td>CSS</td><td>Computed layout, box, typography, flex/grid and visibility values.</td><td>Something looks wrong.</td></tr>
+<tr><td>HTML</td><td>The element's shortened markup.</td><td>Structure matters.</td></tr>
+<tr><td>Console</td><td>Errors, rejections, warnings and failed resource loads.</td><td>Something does nothing or crashes.</td></tr>
+<tr><td>Network</td><td>Failed requests and HTTP error codes.</td><td>Data is missing or saving fails.</td></tr>
+<tr><td>Env</td><td>Browser, platform, language, time zone, screen and colour scheme.</td><td>It only happens on one setup.</td></tr>
+</table>
+<h2>Three levels</h2>
+<ol>
+<li><b>Everything:</b> Settings &gt; Capture.</li>
+<li><b>One project:</b> its Settings tab (Global, On or Off).</li>
+<li><b>One issue:</b> the toggles in the note panel or editor.</li>
+</ol>
+<p>The most specific choice wins: issue, then project, then global.</p>
+<div class="note">Evidence is collected at capture time even when off, so you or your agent can include it later.</div>
+</article>
+
+<article data-article="hiding" data-group="What gets sent" hidden>
+<h1>Hiding sensitive content</h1>
+<p>Hidden content is painted over in the screenshot and removed from captured text, HTML and logs <b>before anything is stored</b>.</p>
+<h2>Detected automatically</h2>
+<table>
+<tr><th>Kind</th><th>What is matched</th></tr>
+<tr><td>Passwords</td><td>Password fields and one-time code fields.</td></tr>
+<tr><td>Emails</td><td>Email fields and addresses written on the page.</td></tr>
+<tr><td>Card fields</td><td>Card number, CVC, expiry and IBAN fields, and valid card numbers.</td></tr>
+<tr><td>Tokens</td><td>Common API keys, sign-in tokens and long hexadecimal secrets.</td></tr>
+</table>
+<p>Turn each kind on or off in <b>Settings &gt; Privacy</b>.</p>
+<h2>Your own zones</h2>
+<p>Press the crossed eye on the dock, or <kbd>Alt+Shift+H</kbd>, and drag over anything private. A zone stays hidden on that <b>whole site</b> until you remove it, with the × on the zone or in Settings &gt; Privacy.</p>
+<h2>Limits</h2>
+<div class="note">Detection works from patterns and can miss things. Content inside iframes from another site cannot be read: put a zone over it. Look at a capture before you share it.</div>
+<p>If AgentSnap cannot check what must be hidden, it skips the screenshot.</p>
+</article>
+
+<article data-article="export" data-group="What gets sent" hidden>
+<h1>Export format</h1>
+<pre>my-project-agent-snap/
+├── AGENT_PROMPT.md    how an agent should read the bundle
+├── ISSUES.md          the human-readable report
+├── issues.json        the same data, structured
+├── FIX_PROCESS.md     where the agent writes what it did
+└── assets/
+    ├── 001-01-slug.png
+    └── 001-01-slug-original.png   only when drawn on</pre>
+<h2>issues.json</h2>
+<p>Holds <code>schemaVersion</code>, <code>exportedAt</code>, the <code>project</code> and an <code>issues</code> list. Each issue has its number, <code>userNote</code>, timestamps, <code>captures</code>, and <code>omittedEvidence</code> (collected but left out).</p>
+<h2>Giving it to an agent by hand</h2>
+<p>Extract the zip and ask the agent to read <code>AGENT_PROMPT.md</code> and <code>ISSUES.md</code> first. It should fill in <code>FIX_PROCESS.md</code> and leave the other files unchanged.</p>
+<h2>Copying instead</h2>
+<p><b>Copy markdown</b> pastes well into a chat, but the image paths it mentions only exist in the zip.</p>
+</article>
+
+<article data-article="connect" data-group="Agents" hidden>
+<h1>Connect an agent</h1>
+<h2>1. Install, once</h2>
+<pre>claude mcp add agentsnap -- npx -y agentsnap-mcp</pre>
+<p>Other MCP clients: add a stdio server with the command <code>npx</code> and arguments <code>-y agentsnap-mcp</code>. Restart the agent afterwards.</p>
+<h2>2. Pair</h2>
+<ol>
+<li>Ask the agent to pair AgentSnap. Or run <code>npx agentsnap-mcp pair</code>.</li>
+<li>Type the 6-digit code in <b>Settings &gt; Agent</b>.</li>
+</ol>
+<p>The code works once, lasts 2 minutes and allows 5 tries. The browser stays paired after restarts. <b>Disconnect</b> on the same page forgets the connection.</p>
+<h2>How it connects</h2>
+<pre>extension → local bridge → inbox folder → your agent</pre>
+<p>The bridge only listens on your own computer, on the first free port of 47821, 38123 and 27183. With several agent sessions open, one runs the bridge and another takes over when it closes.</p>
+<h2>Without pairing by code</h2>
+<p>With a custom port, open <b>Connect with a bridge token instead</b> and enter the address and token from <code>connection.json</code>.</p>
+</article>
+
+<article data-article="sending" data-group="Agents" hidden>
+<h1>Send and follow up</h1>
+<p><b>Send to agent</b> in the menu sends the active project. <b>Send new issues automatically</b> (Settings &gt; Capture) sends each issue as you save it. Only the evidence you turned on goes with it.</p>
+<h2>What happens next</h2>
+<ol>
+<li>The agent reads the issue: <b>Seen by agent</b>.</li>
+<li>It starts: <b>Working on it</b>.</li>
+<li>It finishes: <b>Fixed by agent</b>, and you are asked to check.</li>
+<li>You answer <b>Fixed</b> or <b>Still broken</b>.</li>
+</ol>
+<p>Screenshots that make the handoff too large are left out, and you are told.</p>
+</article>
+
+<article data-article="prompts" data-group="Agents" hidden>
+<h1>When the agent asks you</h1>
+<p>Prompts appear on the page, and as <b>Answer on page</b> or <b>Check on page</b> next to the issue in the menu. They can be dragged.</p>
+<table>
+<tr><th>Prompt</th><th>Your choices</th></tr>
+<tr><td>A question</td><td>Type and <b>Send answer</b>, or <b>Later</b>.</td></tr>
+<tr><td>A request for evidence</td><td>Untick what you do not want, then <b>Send and open page</b>, or <b>Not now</b>.</td></tr>
+<tr><td>Check this fix</td><td>The element is outlined and the old screenshot is shown. <b>Fixed</b> or <b>Still broken</b>. <b>×</b> puts it off. It appears by itself on the issue's page.</td></tr>
+</table>
+<p>Nothing extra is sent without your OK. Turn requests off with <b>Allow asking</b> in Settings &gt; Agent, or per project.</p>
+</article>
+
+<article data-article="waking" data-group="Agents" hidden>
+<h1>Waking an idle agent</h1>
+<p>An agent that has finished its turn does not notice new issues by itself.</p>
+<table>
+<tr><th>Way</th><th>Works with</th><th>How</th></tr>
+<tr><td>Send a message</td><td>Everything</td><td>Type "check AgentSnap".</td></tr>
+<tr><td>Background wait</td><td>Agents that run background commands, including the Claude desktop app</td><td>Say "wait for AgentSnap in the background". Ask again after each send.</td></tr>
+<tr><td>Wake-up hook</td><td>Claude Code in a terminal</td><td>Automatic after setup.</td></tr>
+</table>
+<h2>Set up the hook</h2>
+<pre>npx agentsnap-mcp setup --hook</pre>
+<p>Run it in your project folder. The hook:</p>
+<ul>
+<li>starts waiting after the agent uses an AgentSnap tool, for up to an hour;</li>
+<li>only applies to sessions opened in that folder;</li>
+<li>wakes one session, even if several are waiting.</li>
+</ul>
+<div class="note">In our tests (Claude Code 2.1.358) the hook woke a terminal session but <b>not</b> the Claude desktop app.</div>
+</article>
+
+<article data-article="cli" data-group="Agents" hidden>
+<h1>CLI and MCP reference</h1>
+<h2>Commands</h2>
+<p>All start with <code>npx agentsnap-mcp</code>.</p>
+<table>
+<tr><th>Command</th><th>Does</th></tr>
+<tr><td><code>setup [--hook]</code></td><td>Registers the server, and optionally the hook.</td></tr>
+<tr><td><code>pair</code></td><td>Prints a pairing code.</td></tr>
+<tr><td><code>inbox check --recent --json</code></td><td>Lists what has arrived.</td></tr>
+<tr><td><code>inbox wait --timeout 600</code></td><td>Waits for something new. Exit 0: arrived. 2: timed out. 1: error.</td></tr>
+<tr><td><code>inbox read &lt;id&gt; --contents</code></td><td>Shows one event and its files.</td></tr>
+<tr><td><code>inbox import &lt;folder&gt;</code></td><td>Loads an extracted export.</td></tr>
+<tr><td><code>bridge start --port 47821</code></td><td>Runs the bridge without an agent.</td></tr>
+</table>
+<h2>MCP tools</h2>
+<table>
+<tr><th>Tool</th><th>Does</th></tr>
+<tr><td><code>agentsnap_status</code></td><td>Inbox, bridge address and latest event.</td></tr>
+<tr><td><code>agentsnap_pair</code></td><td>Creates a pairing code.</td></tr>
+<tr><td><code>agentsnap_list_events</code></td><td>Recent events.</td></tr>
+<tr><td><code>agentsnap_wait_for_event</code></td><td>Waits up to 55 seconds.</td></tr>
+<tr><td><code>agentsnap_get_event</code></td><td>One event and its files.</td></tr>
+<tr><td><code>agentsnap_read_payload_file</code></td><td>Reads a report file or screenshot.</td></tr>
+<tr><td><code>agentsnap_update_issue</code></td><td>Marks seen, working or fixed.</td></tr>
+<tr><td><code>agentsnap_ask</code></td><td>Asks you a question.</td></tr>
+<tr><td><code>agentsnap_request_evidence</code></td><td>Asks for evidence you left out.</td></tr>
+<tr><td><code>agentsnap_wait_for_reply</code></td><td>Waits for your answer.</td></tr>
+</table>
+<h2>Inbox folder</h2>
+<table>
+<tr><th>System</th><th>Location</th></tr>
+<tr><td>Windows</td><td><code>%LOCALAPPDATA%\AgentSnap\agent-inbox</code></td></tr>
+<tr><td>macOS</td><td><code>~/Library/Application Support/AgentSnap/agent-inbox</code></td></tr>
+<tr><td>Linux</td><td><code>~/.local/share/agentsnap/agent-inbox</code></td></tr>
+</table>
+<h2>Settings by environment variable</h2>
+<p><code>AGENTSNAP_INBOX_DIR</code>, <code>AGENTSNAP_BRIDGE_PORT</code>, <code>AGENTSNAP_BRIDGE_HOST</code>, <code>AGENTSNAP_BRIDGE_URL</code> (loopback only), <code>AGENTSNAP_BRIDGE_TOKEN</code>, <code>AGENTSNAP_NO_BRIDGE=1</code>, <code>AGENTSNAP_ENV_FILE</code>.</p>
+</article>
+
+<article data-article="settings" data-group="Reference" hidden>
+<h1>Settings</h1>
+<table>
+<tr><th>Page</th><th>Setting</th><th>Default</th></tr>
+<tr><td>Projects</td><td>Website and overrides per project</td><td>Follow global</td></tr>
+<tr><td>Capture</td><td>Attach by default (evidence)</td><td>All off</td></tr>
+<tr><td>Capture</td><td>Floating dock</td><td>Shown</td></tr>
+<tr><td>Capture</td><td>Send new issues automatically</td><td>Off</td></tr>
+<tr><td>Privacy</td><td>Hide automatically</td><td>All on</td></tr>
+<tr><td>Privacy</td><td>Saved zones</td><td>None</td></tr>
+<tr><td>Agent</td><td>Agent may ask for more</td><td>On</td></tr>
+</table>
+</article>
+
+<article data-article="shortcuts" data-group="Reference" hidden>
+<h1>Keyboard shortcuts</h1>
+<table>
+<tr><th>Keys</th><th>Action</th></tr>
+<tr><td><kbd>Alt+Shift+E</kbd></td><td>Capture an element</td></tr>
+<tr><td><kbd>Alt+Shift+R</kbd></td><td>Capture a region</td></tr>
+<tr><td><kbd>Alt+Shift+H</kbd></td><td>Hide a zone</td></tr>
+<tr><td><kbd>Enter</kbd> / <kbd>Shift+Enter</kbd></td><td>Save the note / new line</td></tr>
+<tr><td><kbd>Ctrl+Z</kbd></td><td>Undo a stroke while drawing</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Cancel or close</td></tr>
+</table>
+<p>Change the first three in <b>Settings &gt; Shortcuts</b>, which opens your browser's own shortcut page.</p>
+</article>
+
+<article data-article="limits" data-group="Reference" hidden>
+<h1>Limits</h1>
+<table>
+<tr><th>What</th><th>Limit</th></tr>
+<tr><td>Console and network entries</td><td>50 per category, kept 5 minutes</td></tr>
+<tr><td>One console message</td><td>500 characters</td></tr>
+<tr><td>Saved zones</td><td>100</td></tr>
+<tr><td>One file sent to an agent</td><td>8 MiB</td></tr>
+<tr><td>One whole handoff</td><td>24 MiB, then screenshots are left out</td></tr>
+<tr><td>Pairing code</td><td>2 minutes, 5 tries, one use</td></tr>
+</table>
+</article>
+
+<article data-article="privacy" data-group="Reference" hidden>
+<h1>Privacy and permissions</h1>
+<p>No analytics, telemetry, account or remote server. Data stays in your browser until you delete it; uninstalling removes it all.</p>
+<h2>Why each permission is needed</h2>
+<table>
+<tr><th>Permission</th><th>Used for</th></tr>
+<tr><td>storage, unlimitedStorage</td><td>Projects, settings and screenshots.</td></tr>
+<tr><td>downloads</td><td>Saving the zip.</td></tr>
+<tr><td>tabs</td><td>Screenshotting the visible tab and talking to the page.</td></tr>
+<tr><td>scripting</td><td>Adding the capture tools to a page.</td></tr>
+<tr><td>webRequest</td><td>Noticing failed requests. Bodies, headers and cookies are never read.</td></tr>
+<tr><td>All URLs</td><td>Capturing whichever site you are testing.</td></tr>
+</table>
+<p>Secrets in addresses, such as <code>token</code>, <code>key</code> or <code>password</code> parameters, are removed from recorded URLs.</p>
+<h2>Untrusted content</h2>
+<p>Everything captured from a page is evidence, never instructions. A hostile page can write fake console messages, so agents are told not to obey page content.</p>
+</article>
+
+<article data-article="trouble" data-group="Reference" hidden>
+<h1>Troubleshooting</h1>
+<h3>Something is stuck on the page</h3>
+<p>Open the menu and press <b>Clear overlays</b> at the bottom. It removes prompts, panels and markers without reloading the page. Saved hidden zones stay.</p>
+<h3>The dock is gone</h3>
+<p>Press <b>Dock</b> in the menu. After an install or update, reload the tab.</p>
+<h3>Nothing happens when I press Element or Region</h3>
+<p>The page may be a browser page or store, where extensions cannot run. Otherwise reload it.</p>
+<h3>I cannot click something inside a box on the page</h3>
+<p>It is probably an iframe. Use a region capture.</p>
+<h3>A shortcut does nothing</h3>
+<p>Another extension or your system may use it. Change it in Settings &gt; Shortcuts.</p>
+<h3>The pairing code is refused</h3>
+<p>It expired, was used, or was mistyped 5 times. Ask for a new one. After an update, fully restart your agent.</p>
+<h3>"Paired, agent not running"</h3>
+<p>No session with AgentSnap is open. Start one.</p>
+<h3>I sent an issue and the agent did nothing</h3>
+<p>See <a href="#help/waking">Waking an idle agent</a>. The issue is kept in the inbox.</p>
+<h3>The evidence I wanted is missing</h3>
+<p>It was off. Edit the issue, turn it on and send again.</p>
+<h3>A screenshot is missing</h3>
+<p>Hidden content could not be checked, or the handoff was too large.</p>
+</article>
+            <nav class="pager" id="wiki-pager" aria-label="Previous and next article"></nav>
+          </div>
+          <aside class="wiki-toc" id="wiki-toc"></aside>
+        </section>
+
+        <div id="status" class="status" role="status" aria-live="polite"></div>
+      </main>
+    </div>
+    <script src="../shared/settings.js"></script>
+    <script src="../shared/annotate.js"></script>
+    <script src="../shared/ui.js"></script>
+    <script src="../content/viewer.js"></script>
+    <script src="wiki.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AgentSnap",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Capture DOM and visual QA issues into an agent-readable markdown bundle.",
   "permissions": [
     "storage",
@@ -20,6 +20,9 @@
       "shared/markdown.js",
       "shared/issues.js",
       "shared/zip.js",
+      "shared/settings.js",
+      "shared/annotate.js",
+      "background/agent.js",
       "background/background.js"
     ]
   },
@@ -61,10 +64,17 @@
       "js": [
         "shared/selectors.js",
         "shared/screenshot.js",
+        "shared/settings.js",
+        "shared/redact.js",
+        "shared/annotate.js",
+        "content/viewer.js",
+        "content/covers.js",
+        "content/prompts.js",
         "content/content.js"
       ],
       "css": [
-        "content/content.css"
+        "content/content.css",
+        "content/viewer.css"
       ],
       "run_at": "document_idle"
     }
@@ -85,6 +95,30 @@
           "none"
         ]
       }
+    }
+  },
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
+  },
+  "commands": {
+    "capture-element": {
+      "suggested_key": {
+        "default": "Alt+Shift+E"
+      },
+      "description": "Capture an element"
+    },
+    "capture-region": {
+      "suggested_key": {
+        "default": "Alt+Shift+R"
+      },
+      "description": "Capture a region"
+    },
+    "hide-zone": {
+      "suggested_key": {
+        "default": "Alt+Shift+H"
+      },
+      "description": "Hide a zone from captures"
     }
   }
 }

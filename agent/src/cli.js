@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const {
@@ -10,6 +11,9 @@ const {
   waitForEvents
 } = require("./inbox.js");
 const { startBridge } = require("./bridge.js");
+const { createPairingCode } = require("./replies.js");
+const { runHook } = require("./hook.js");
+const { runSetup } = require("./setup.js");
 
 function parseArgs(argv) {
   const positionals = [];
@@ -190,12 +194,13 @@ function runMcp() {
 }
 
 function help() {
-  process.stdout.write(`AgentSnap local agent tooling\n\nCommands:\n  inbox check [--recent] [--limit 20] [--type type] [--since eventOrTime] [--json]\n  inbox wait [--timeout 600] [--type type] [--limit 20] [--json]\n  inbox read <eventId> [--contents] [--json]\n  inbox import <payload-folder-or-issues.json> [--json]\n  bridge start [--port 0] [--token token] [--url http://127.0.0.1:47821] [--host 127.0.0.1] [--json]\n  mcp\n\nOptions:\n  --inbox <dir>  Override the inbox directory for this command\n\nConfiguration:\n  agent/.env is loaded automatically. Process environment variables override it.\n\nEnvironment:\n  AGENTSNAP_INBOX_DIR       Default inbox directory override\n  AGENTSNAP_BRIDGE_URL      Default bridge loopback URL\n  AGENTSNAP_BRIDGE_HOST     Default bridge loopback host\n  AGENTSNAP_BRIDGE_PORT     Default bridge port\n  AGENTSNAP_BRIDGE_TOKEN    Default bridge bearer token\n  AGENTSNAP_ENV_FILE        Optional alternate .env file path\n`);
+  process.stdout.write(`AgentSnap local agent tooling\n\nCommands:\n  inbox check [--recent] [--limit 20] [--type type] [--since eventOrTime] [--json]\n  inbox wait [--timeout 600] [--type type] [--limit 20] [--json]\n  inbox read <eventId> [--contents] [--json]\n  inbox import <payload-folder-or-issues.json> [--json]\n  bridge start [--port 0] [--token token] [--url http://127.0.0.1:47821] [--host 127.0.0.1] [--json]\n  mcp                (also what runs with no command, for MCP clients)\n  setup [--hook]     Register the MCP server; --hook adds the Claude Code wake-up hook\n  pair               Print a pairing code for the extension\n  hook [--timeout 3500]   Wait for the browser, then exit 2\n\nOptions:\n  --inbox <dir>  Override the inbox directory for this command\n\nConfiguration:\n  agent/.env is loaded automatically. Process environment variables override it.\n\nEnvironment:\n  AGENTSNAP_INBOX_DIR       Default inbox directory override\n  AGENTSNAP_BRIDGE_URL      Default bridge loopback URL\n  AGENTSNAP_BRIDGE_HOST     Default bridge loopback host\n  AGENTSNAP_BRIDGE_PORT     Default bridge port\n  AGENTSNAP_BRIDGE_TOKEN    Default bridge bearer token\n  AGENTSNAP_ENV_FILE        Optional alternate .env file path\n`);
 }
 
 async function main(argv) {
   const { positionals, options } = parseArgs(argv);
   const [area, command, ...rest] = positionals;
+  if (!area && !boolOption(options.help) && !process.stdin.isTTY) return runMcp();
   if (!area || boolOption(options.help) || area === "help") {
     help();
     return;
@@ -206,6 +211,21 @@ async function main(argv) {
   if (area === "inbox" && command === "import") return inboxImport(rest, options);
   if (area === "bridge" && command === "start") return bridgeStart(options);
   if (area === "mcp") return runMcp();
+  if (area === "setup") {
+    process.stdout.write(`${await runSetup({ hook: boolOption(options.hook) })}\n`);
+    return;
+  }
+  if (area === "pair") {
+    const pairing = await createPairingCode(inboxDirFrom(options));
+    process.stdout.write(`Pairing code: ${pairing.code} (valid for 2 minutes)\n`);
+    return;
+  }
+  if (area === "hook") {
+    const result = await runHook(inboxDirFrom(options), numberOption(options.timeout, 3500));
+    if (result.message) process.stderr.write(result.message);
+    process.exitCode = result.code;
+    return;
+  }
   throw new Error(`Unknown AgentSnap command: ${positionals.join(" ")}`);
 }
 

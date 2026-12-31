@@ -1,8 +1,17 @@
 const crypto = require("node:crypto");
+const fs = require("node:fs/promises");
 const http = require("node:http");
-const { ingestPayload, writeConnectionFile } = require("./inbox.js");
+const path = require("node:path");
+const { ensureInbox, ingestPayload, writeConnectionFile } = require("./inbox.js");
+const { pendingUpdates, recordResponse, redeemPairingCode } = require("./replies.js");
 const { MAX_BRIDGE_REQUEST_BYTES } = require("./payload.js");
 const { envValue } = require("./config.js");
+
+/* The first free one is used; the extension looks at the same list when pairing.
+   Some machines reserve whole port blocks, so they are far apart. */
+const BRIDGE_PORTS = [47821, 38123, 27183];
+const MAX_SMALL_REQUEST_BYTES = 16 * 1024;
+const EXTENSION_ORIGIN = /^(moz|chrome|safari-web)-extension:\/\//;
 
 function generateToken() {
   return crypto.randomBytes(32).toString("base64url");
@@ -121,11 +130,38 @@ function resolveBridgeToken(optionValue) {
   return token;
 }
 
+/* The token survives restarts, so a paired browser stays paired. */
+async function persistentToken(inboxDir) {
+  await ensureInbox(inboxDir);
+  const file = path.join(inboxDir, "bridge-token");
+  const read = async () => (await fs.readFile(file, "utf8").catch(() => "")).trim();
+  const stored = await read();
+  if (stored.length >= 16) return stored;
+  const token = generateToken();
+  await fs.writeFile(file, token, { mode: 0o600, flag: "wx" }).catch((error) => {
+    if (error.code !== "EEXIST") throw error;
+  });
+  const saved = await read();
+  if (saved.length >= 16) return saved;
+  await fs.writeFile(file, token, { mode: 0o600 });
+  return token;
+}
+
+async function isAgentSnapBridge(port) {
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/v1/health`, { signal: AbortSignal.timeout(1500) });
+    return (await response.json()).service === "agentsnap-bridge";
+  } catch (_error) {
+    return false;
+  }
+}
+
 async function startBridge(options = {}) {
   const inboxDir = options.inboxDir;
   if (!inboxDir) throw new Error("startBridge requires an inboxDir");
   const endpoint = resolveBridgeEndpoint(options);
-  const token = resolveBridgeToken(options.token);
+  const configured = options.token !== undefined || envValue("AGENTSNAP_BRIDGE_TOKEN") !== undefined;
+  const token = configured ? resolveBridgeToken(options.token) : await persistentToken(inboxDir);
   const startedAt = new Date().toISOString();
 
   const server = http.createServer(async (request, response) => {
@@ -142,19 +178,55 @@ async function startBridge(options = {}) {
       return;
     }
 
-    if (request.method === "OPTIONS" && (pathname === "/v1/payloads" || pathname === "/v1/health")) {
+    const known = ["/v1/payloads", "/v1/health", "/v1/pair", "/v1/updates", "/v1/responses"];
+    if (request.method === "OPTIONS" && known.includes(pathname)) {
       response.writeHead(204, corsHeaders);
       response.end();
       return;
     }
 
+    /* Pairing has no token yet. Web pages cannot fake an extension origin. */
+    if (request.method === "POST" && pathname === "/v1/pair") {
+      try {
+        if (!EXTENSION_ORIGIN.test(String(request.headers.origin || ""))) {
+          sendJson(response, 403, { ok: false, error: "Pairing is only open to the AgentSnap extension" }, corsHeaders);
+          return;
+        }
+        const body = await readJsonBody(request, MAX_SMALL_REQUEST_BYTES);
+        if (await redeemPairingCode(inboxDir, body && body.code)) sendJson(response, 200, { ok: true, token }, corsHeaders);
+        else sendJson(response, 403, { ok: false, error: "Wrong or expired pairing code. Ask your agent for a new one." }, corsHeaders);
+      } catch (error) {
+        sendJson(response, 400, { ok: false, error: String(error.message || error).slice(0, 300) }, corsHeaders);
+      }
+      return;
+    }
+
     if (!bearerMatches(request.headers.authorization, token)) {
-      sendJson(response, 401, { ok: false, error: "Missing or invalid bearer token" }, corsHeaders);
+      sendJson(response, 401, { ok: false, service: "agentsnap-bridge", error: "Missing or invalid bearer token" }, corsHeaders);
       return;
     }
 
     if (request.method === "GET" && pathname === "/v1/health") {
       sendJson(response, 200, { ok: true, service: "agentsnap-bridge", inboxDir }, corsHeaders);
+      return;
+    }
+
+    if (request.method === "GET" && pathname === "/v1/updates") {
+      try {
+        sendJson(response, 200, { ok: true, ...(await pendingUpdates(inboxDir)) }, corsHeaders);
+      } catch (error) {
+        sendJson(response, 500, { ok: false, error: String(error.message || error).slice(0, 300) }, corsHeaders);
+      }
+      return;
+    }
+
+    if (request.method === "POST" && pathname === "/v1/responses") {
+      try {
+        await recordResponse(inboxDir, await readJsonBody(request, MAX_SMALL_REQUEST_BYTES));
+        sendJson(response, 200, { ok: true }, corsHeaders);
+      } catch (error) {
+        sendJson(response, 400, { ok: false, error: String(error.message || error).slice(0, 300) }, corsHeaders);
+      }
       return;
     }
 
@@ -210,11 +282,14 @@ async function startBridge(options = {}) {
 }
 
 module.exports = {
+  BRIDGE_PORTS,
   bearerMatches,
   bridgeUrlFor,
   generateToken,
+  isAgentSnapBridge,
   normalizeBridgeHost,
   parseBridgeUrl,
+  persistentToken,
   resolveBridgeEndpoint,
   resolveBridgeToken,
   startBridge

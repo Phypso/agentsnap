@@ -21,6 +21,7 @@ from pathlib import Path
 
 from selenium import webdriver
 from selenium.common.exceptions import WebDriverException
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
@@ -155,7 +156,7 @@ def open_popup(driver, popup_url: str):
     handle = driver.current_window_handle
     driver.get(popup_url)
     WebDriverWait(driver, 10).until(
-        EC.presence_of_element_located((By.ID, "create-project-cta"))
+        EC.presence_of_element_located((By.ID, "create-project"))
     )
     return handle
 
@@ -207,6 +208,26 @@ def dispatch_region_drag(driver, start: tuple[int, int], end: tuple[int, int]):
         end[0],
         end[1],
     )
+
+
+def draw_on_first_thumbnail(driver):
+    """Open the pending capture in the viewer and draw a rectangle on it."""
+    wait = WebDriverWait(driver, 10)
+    wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, ".agentsnap-thumb-picture"))).click()
+    canvas = wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, ".agentsnap-viewer-canvas")))
+    driver.find_element(By.CSS_SELECTOR, ".agentsnap-viewer [data-value='rect']").click()
+    ActionChains(driver).move_to_element_with_offset(canvas, -60, -40).click_and_hold().move_by_offset(120, 80).release().perform()
+    driver.find_element(By.CSS_SELECTOR, ".agentsnap-viewer-done").click()
+    wait.until(lambda current: not current.find_elements(By.CSS_SELECTOR, ".agentsnap-viewer"))
+
+
+def turn_on_evidence(driver, *kinds: str):
+    wait = WebDriverWait(driver, 10)
+    for kind in kinds:
+        chip = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, f".agentsnap-chip[data-kind='{kind}']")))
+        assert chip.get_attribute("aria-pressed") == "false", f"{kind} should be off by default"
+        chip.click()
+        assert chip.get_attribute("aria-pressed") == "true", f"{kind} did not turn on"
 
 
 def click_dock_button(driver, action: str):
@@ -339,7 +360,8 @@ def validate_export(zip_path: Path):
         assert "### Capture 1: region" in markdown
 
         asset_names = [name for name in names if name.startswith(f"{root_name}/assets/")]
-        assert len(asset_names) == 3, f"Expected three screenshot assets, got {asset_names}"
+        assert len(asset_names) == 4, f"Expected three screenshots and one original, got {asset_names}"
+        assert sum(name.endswith("-original.png") for name in asset_names) == 1, asset_names
         asset_sizes = {}
         large_dimensions = []
         for asset in asset_names:
@@ -366,7 +388,10 @@ def validate_export(zip_path: Path):
         assert capture_types.count("element") == 1
         assert capture_types.count("region") == 2
 
-        environment = captures[0].get("environment") or {}
+        element_capture = next(capture for capture in captures if capture["type"] == "element")
+        assert element_capture["element"].get("computedStyle") is None, "CSS must be left out by default"
+        assert not element_capture["element"].get("outerHtmlSnippet"), "HTML must be left out by default"
+        environment = element_capture.get("environment") or {}
         browser_name = environment.get("browserName", "")
         assert re.search(r"chrom", browser_name, re.IGNORECASE), f"not a Chromium browser name: {environment}"
         assert environment.get("browserVersion"), f"browser version missing: {environment}"
@@ -419,20 +444,21 @@ def main() -> int:
         popup_handle = open_popup(driver, popup_url)
         assert driver.find_element(By.ID, "welcome-text").is_displayed(), "popup welcome state is not visible"
         wait = WebDriverWait(driver, 10)
-        driver.find_element(By.ID, "create-project-cta").click()
         project_input = wait.until(EC.visibility_of_element_located((By.ID, "project-name")))
         project_input.send_keys(PROJECT_NAME)
         driver.find_element(By.ID, "create-project").click()
-        wait_for_text(driver, (By.ID, "active-project-meta"), "0 entries", 10)
+        wait_for_text(driver, (By.ID, "active-project-meta"), "0 issues", 10)
 
         driver.find_element(By.ID, "capture-element").click()
         switch_to_test_tab(driver, test_handle)
         target = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "[data-testid='clipped-submit']")))
         target.click()
+        turn_on_evidence(driver, "console", "network", "environment")
         fill_and_save_capture(driver, ELEMENT_NOTE)
 
         click_dock_button(driver, "region")
         dispatch_region_drag(driver, (45, 130), (390, 330))
+        draw_on_first_thumbnail(driver)
         fill_and_save_capture(driver, REGION_NOTE)
         driver.save_screenshot(str(ARTIFACTS / "chromium-02-after-captures.png"))
 
@@ -444,6 +470,19 @@ def main() -> int:
         edit_first_entry_note(driver, EDITED_NOTE)
         driver.save_screenshot(str(ARTIFACTS / "chromium-03-popup-edited.png"))
         large_screenshot_length = add_large_synthetic_capture(driver, LARGE_NOTE)
+
+        driver.get(f"chrome-extension://{extension_id}/options/options.html#projects")
+        wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, "[data-project-id]")))
+        driver.save_screenshot(str(ARTIFACTS / "chromium-04-settings.png"))
+
+        switch_to_test_tab(driver, test_handle)
+        click_dock_button(driver, "close")
+        wait.until(lambda current: not current.find_elements(By.CSS_SELECTOR, ".agentsnap-dock"))
+        driver.switch_to.window(popup_handle)
+        driver.get(popup_url)
+        toggle = wait.until(EC.element_to_be_clickable((By.ID, "toggle-dock")))
+        wait.until(lambda _current: toggle.get_attribute("aria-pressed") == "false")
+        toggle.click()
 
         switch_to_test_tab(driver, test_handle)
         click_dock_button(driver, "export")

@@ -1,6 +1,7 @@
 .agentsnap-root,
 .agentsnap-dock,
-.agentsnap-page-toast {
+.agentsnap-page-toast,
+.agentsnap-prompt {
   --as-bg: #1e1f24;
   --as-panel: #23242b;
   --as-panel-2: #26272e;
@@ -239,6 +240,12 @@ html.agentsnap-capturing * {
   justify-content: flex-end;
   gap: 7px;
   margin-top: 10px;
+}
+
+.agentsnap-hidden-count {
+  margin-right: auto;
+  color: var(--as-faint);
+  font-size: 11px;
 }
 
 .agentsnap-button-ghost {
@@ -530,4 +537,300 @@ html.agentsnap-capturing * {
 .agentsnap-page-toast-error {
   border-color: rgba(239, 68, 68, 0.38);
   color: #fecaca;
+}
+
+.agentsnap-dock-separator {
+  width: 1px;
+  height: 20px;
+  margin: 0 2px;
+  background: var(--as-line-2);
+}
+
+.agentsnap-dock-button[aria-pressed="true"] {
+  border-color: var(--as-gold-line);
+  background: var(--as-gold-soft);
+  color: var(--as-gold);
+}
+
+.agentsnap-note-panel .agentsnap-label,
+.agentsnap-prompt .agentsnap-label {
+  margin: 10px 0 5px;
+  color: var(--as-faint);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.agentsnap-note-panel .agentsnap-textarea {
+  margin-top: 0;
+}
+
+.agentsnap-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  padding: 6px 0 2px;
+}
+
+.agentsnap-thumb {
+  position: relative;
+  width: 86px;
+  height: 54px;
+}
+
+.agentsnap-root .agentsnap-thumb-picture {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--as-line-2);
+  border-radius: 8px;
+  background: var(--as-panel-2);
+  color: var(--as-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agentsnap-root .agentsnap-thumb-picture:hover {
+  border-color: var(--as-gold);
+}
+
+.agentsnap-thumb-picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  object-fit: cover;
+}
+
+.agentsnap-root .agentsnap-thumb-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: grid;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--as-line-2);
+  border-radius: 50%;
+  background: #0d0e10;
+  color: var(--as-ink);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.agentsnap-root .agentsnap-thumb-remove:hover {
+  background: #7f1d1d;
+}
+
+.agentsnap-add-pair {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  height: 54px;
+}
+
+.agentsnap-root .agentsnap-add-pair button {
+  flex: 1;
+  width: 84px;
+  margin: 0;
+  padding: 0;
+  border: 1px dashed var(--as-line-2);
+  border-radius: 7px;
+  background: none;
+  color: var(--as-muted);
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.agentsnap-root .agentsnap-add-pair button:hover {
+  border-color: var(--as-gold);
+  color: var(--as-gold);
+}
+
+.agentsnap-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.agentsnap-chips .agentsnap-chip {
+  flex: 1 1 auto;
+  min-height: 26px;
+  margin: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--as-line-2);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--as-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.agentsnap-chips .agentsnap-chip[aria-pressed="true"] {
+  border-color: var(--as-gold);
+  background: var(--as-gold-soft);
+  color: var(--as-gold);
+}
+
+.agentsnap-chips .agentsnap-chip[aria-pressed="true"]::before {
+  content: "✓ ";
+  font-weight: 800;
+}
+
+.agentsnap-covers {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483645;
+  pointer-events: none;
+}
+
+.agentsnap-cover {
+  position: fixed;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #d7b92f;
+  border-radius: 6px;
+  background: repeating-linear-gradient(45deg, #17181c 0 8px, #24262c 8px 16px);
+  color: #d7b92f;
+  font: 11px/1 system-ui, sans-serif;
+  white-space: nowrap;
+}
+
+.agentsnap-cover button {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid #d7b92f;
+  border-radius: 50%;
+  background: #0d0e10;
+  color: #fff;
+  font: 12px/1 system-ui, sans-serif;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.agentsnap-prompt {
+  position: fixed;
+  right: 18px;
+  bottom: 72px;
+  z-index: 2147483646;
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - 36px));
+  padding: 14px;
+  border: 1px solid var(--as-line-2);
+  border-radius: 12px;
+  background: var(--as-panel);
+  color: var(--as-ink);
+  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.45);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: grab;
+  touch-action: none;
+}
+
+.agentsnap-prompt * {
+  box-sizing: border-box;
+}
+
+.agentsnap-prompt-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.agentsnap-prompt-head h3 {
+  flex: 1;
+  margin: 0;
+  color: var(--as-ink);
+  font: 700 14px/1.35 Inter, system-ui, sans-serif;
+}
+
+.agentsnap-prompt-grip {
+  color: var(--as-faint);
+}
+
+.agentsnap-prompt-meta {
+  margin: 4px 0 0;
+  color: var(--as-muted);
+  font-size: 11.5px;
+}
+
+.agentsnap-prompt-question {
+  margin: 6px 0 0;
+  color: var(--as-ink);
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.agentsnap-prompt .agentsnap-chips,
+.agentsnap-prompt .agentsnap-textarea {
+  margin-top: 9px;
+}
+
+.agentsnap-prompt .agentsnap-prompt-before {
+  display: block;
+  width: 110px;
+  height: 68px;
+  margin: 9px 0 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--as-line-2);
+  border-radius: 8px;
+  background: var(--as-panel-2);
+  cursor: pointer;
+}
+
+.agentsnap-prompt-before img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.agentsnap-prompt-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+  margin-top: 11px;
+}
+
+.agentsnap-outlined {
+  outline: 2px solid #d7b92f !important;
+  outline-offset: 3px !important;
+  box-shadow: 0 0 0 9px rgba(215, 185, 47, 0.18) !important;
+}
+
+.agentsnap-prompt-head .agentsnap-prompt-close {
+  width: 22px;
+  height: 22px;
+  margin: 0 0 0 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--as-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.agentsnap-prompt-head .agentsnap-prompt-close:hover {
+  background: var(--as-gold-soft);
+  color: var(--as-gold);
 }

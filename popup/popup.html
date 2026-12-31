@@ -4,87 +4,73 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>AgentSnap</title>
+    <link rel="stylesheet" href="../shared/ui.css">
     <link rel="stylesheet" href="popup.css">
   </head>
   <body>
-    <main class="popup-shell">
+    <main class="popup">
       <header class="header">
-        <div class="header-text">
+        <img src="../icons/icon-48.png" alt="">
+        <div class="grow">
           <h1>AgentSnap</h1>
-          <p>Capture browser QA issues for an agent.</p>
+          <p class="connection" id="connection" hidden><i></i><span></span></p>
         </div>
-        <div class="overflow-wrap" id="overflow-wrap" hidden>
-          <button id="overflow-menu-button" class="button button-secondary button-icon" type="button" aria-haspopup="true" aria-expanded="false" aria-label="More actions" title="More actions">⋯</button>
-          <div id="overflow-menu" class="overflow-menu" role="menu" hidden>
-            <button id="take-tour-menu" class="menu-item" type="button" role="menuitem">Take the tour</button>
-            <div class="menu-separator" role="separator"></div>
-            <button id="export-project" class="menu-item" type="button" role="menuitem">Export zip</button>
-            <button id="copy-project-markdown" class="menu-item" type="button" role="menuitem">Copy markdown</button>
-            <button id="copy-project-json" class="menu-item" type="button" role="menuitem">Copy issues.json</button>
-            <div class="menu-separator" role="separator"></div>
-            <button id="send-project-agent" class="menu-item" type="button" role="menuitem">Send to agent</button>
-            <button id="agent-settings-menu" class="menu-item" type="button" role="menuitem">Agent inbox settings</button>
-            <div class="menu-separator" role="separator"></div>
-            <button id="toggle-dock" class="menu-item" type="button" role="menuitem">Hide floating shortcuts</button>
-            <div class="menu-separator" role="separator"></div>
-            <button id="delete-project" class="menu-item menu-item-danger" type="button" role="menuitem">Delete project</button>
-          </div>
-        </div>
+        <button id="toggle-dock" class="toggle" type="button" aria-pressed="true" title="Show the floating buttons on pages">Dock</button>
+        <button id="open-settings" class="button button-icon" type="button" aria-label="Settings" title="Settings">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
       </header>
 
-      <section class="panel welcome-panel" id="create-panel">
-        <p id="welcome-text" class="welcome-text">Create your first project to start using AgentSnap</p>
-        <button id="create-project-cta" class="button button-primary create-cta" type="button">Create a project</button>
-        <div class="new-project-row" id="new-project-row" hidden>
-          <input id="project-name" type="text" maxlength="100" placeholder="checkout-pass" aria-label="New project name">
+      <section class="card" id="project-panel" hidden>
+        <div class="row">
+          <div class="dropdown grow">
+            <button id="project-dropdown" class="dropdown-button" type="button" aria-haspopup="listbox" aria-expanded="false"></button>
+            <div id="project-menu" class="dropdown-menu" role="listbox" hidden></div>
+          </div>
+          <button id="new-project-toggle" class="button button-icon" type="button" aria-label="New project" title="New project">+</button>
+        </div>
+        <p class="muted meta-line" id="active-project-meta"></p>
+        <div class="grid-2 capture-grid">
+          <button id="capture-element" class="button button-primary" type="button">Element</button>
+          <button id="capture-region" class="button button-primary" type="button">Region</button>
+        </div>
+      </section>
+
+      <section class="card" id="create-panel" hidden>
+        <img class="welcome-icon" id="welcome-icon" src="../icons/icon-128.png" alt="">
+        <p class="muted welcome-text" id="welcome-text">Create a project to start capturing.</p>
+        <div class="row">
+          <input id="project-name" class="grow" type="text" maxlength="100" placeholder="Project name" aria-label="Project name">
           <button id="create-project" class="button button-primary" type="button">Create</button>
         </div>
-        <button id="take-tour-link" class="text-link" type="button">Take the tour</button>
+        <div class="link-row"><button id="link-website" class="toggle" type="button" aria-pressed="true" hidden></button></div>
+        <button id="take-tour-link" class="text-link tour-link" type="button">Take the tour</button>
       </section>
 
-      <section class="panel" id="project-panel" hidden>
-        <select id="project-select" aria-label="Active project"></select>
-        <div class="project-meta-row">
-          <span id="active-project-meta" class="muted project-meta"></span>
-          <button id="new-project-toggle" class="text-link text-link-small" type="button">+ New project</button>
-        </div>
-        <div class="capture-grid">
-          <button id="capture-element" class="button button-primary" type="button">Capture element</button>
-          <button id="capture-region" class="button button-primary" type="button">Capture region</button>
+      <section class="card" id="share-panel" hidden>
+        <button id="send-project-agent" class="button button-wide" type="button">Send to agent</button>
+        <div class="grid-2 share-grid">
+          <button id="export-project" class="button button-ghost" type="button">Export zip</button>
+          <button id="copy-project-markdown" class="button button-ghost" type="button">Copy markdown</button>
         </div>
       </section>
 
-      <section class="panel agent-settings-panel" id="agent-settings-panel" hidden>
-        <div class="agent-settings-header">
-          <h2>Agent inbox</h2>
-          <button id="agent-settings-close" class="text-link text-link-small" type="button">Close</button>
-        </div>
-        <label class="field-label" for="agent-inbox-url">Bridge URL</label>
-        <input id="agent-inbox-url" type="text" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:47653">
-        <label class="field-label" for="agent-inbox-token">Token</label>
-        <input id="agent-inbox-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the local bridge token">
-        <label class="agent-autosend-row" for="agent-inbox-autosend">
-          <input id="agent-inbox-autosend" type="checkbox">
-          <span>Auto-send new issue captures</span>
-        </label>
-        <div class="agent-settings-actions">
-          <button id="save-agent-settings" class="button button-primary" type="button">Save settings</button>
-        </div>
-        <p class="muted agent-settings-help">Start the local bridge, then copy its URL and token from connection.json. Auto-send is off by default.</p>
-      </section>
-
-      <section class="panel entries-panel" id="entries-panel" hidden>
-        <div class="entries-header">
-          <h2>Entries</h2>
+      <section class="card" id="entries-panel" hidden>
+        <div class="row">
+          <h2 class="grow">Issues</h2>
           <span id="entry-count" class="muted">0</span>
         </div>
-        <div id="entries-empty" class="empty-state">Select or create a project, then capture an element or region.</div>
-        <ol id="entries-list" class="entries-list"></ol>
-        <div id="entries-pagination" class="entries-pagination"></div>
+        <p id="entries-empty" class="muted empty">Capture an element or a region to add the first one.</p>
+        <ol id="entries-list" class="entries"></ol>
+        <div id="entries-pagination" class="pagination"></div>
       </section>
+
+      <button id="clear-overlays" class="text-link clear-link" type="button" title="Remove anything AgentSnap left on this page, without reloading it">Clear overlays</button>
 
       <div id="status" class="status" role="status" aria-live="polite"></div>
     </main>
+    <script src="../shared/settings.js"></script>
+    <script src="../shared/ui.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

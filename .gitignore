@@ -18,3 +18,5 @@ web-ext-artifacts/
 
 # local asset-generation tooling, maintainer notes, and test outputs
 asset_maker/
+*.tgz
+.claude/

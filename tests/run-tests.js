@@ -891,6 +891,18 @@ async function testAgentMcpSmoke() {
   assert.ok(templatesResponse.result.resourceTemplates.some((resource) => resource.uriTemplate.includes("agentsnap://events/{eventId}")));
 }
 
+/* A page that points at a missing image or script fails silently in the browser. */
+function testPageAssets() {
+  const nodeFs = require("node:fs");
+  const root = path.join(__dirname, "..");
+  for (const page of ["popup/popup.html", "options/options.html"]) {
+    const html = nodeFs.readFileSync(path.join(root, page), "utf8");
+    for (const [, reference] of html.matchAll(/(?:src|href)="([^"#:]+)"/g)) {
+      assert.ok(nodeFs.existsSync(path.join(root, path.dirname(page), reference)), `${page} points at missing ${reference}`);
+    }
+  }
+}
+
 async function main() {
   testMarkdown();
   await testAgentPrompt();
@@ -911,6 +923,8 @@ async function main() {
   await testAgentBridge();
   await testAgentCli();
   await testAgentMcpSmoke();
+  await require("./features.js")();
+  testPageAssets();
   console.log("All tests passed");
 }
 

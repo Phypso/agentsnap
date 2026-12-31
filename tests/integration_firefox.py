@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -23,7 +24,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from selenium import webdriver
-from selenium.common.exceptions import TimeoutException, WebDriverException
+from selenium.common.exceptions import StaleElementReferenceException, TimeoutException, WebDriverException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.firefox.service import Service
@@ -33,7 +34,9 @@ from selenium.webdriver.support.ui import WebDriverWait
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "test-artifacts"
 EXTENSION_ID = "agentsnap@phypso.com"
-EXTENSION_FILES = ("manifest.json", "background", "popup", "content", "shared", "icons")
+EXTENSION_FILES = ("manifest.json", "background", "popup", "options", "content", "shared", "icons")
+# The ports the extension searches when pairing. The first one comes last, so the fallback is covered.
+BRIDGE_PORTS = (38123, 27183, 47821)
 PROJECT_NAME = "selenium-test-project"
 ELEMENT_NOTE = "The submit button text is clipped in this test."
 REGION_NOTE = "This dragged region contains overlapping test content."
@@ -66,13 +69,25 @@ def start_test_server() -> tuple[ThreadingHTTPServer, str]:
     return server, url
 
 
+def free_bridge_port() -> int:
+    """A running agentsnap-mcp may already hold one of them."""
+    for port in BRIDGE_PORTS:
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise RuntimeError(f"None of the bridge ports {BRIDGE_PORTS} is free")
+
+
 def start_agent_bridge(temp_dir: Path) -> tuple[subprocess.Popen, Path, dict]:
     inbox_dir = temp_dir / "agent-inbox"
     inbox_dir.mkdir()
     env = os.environ.copy()
     env["AGENTSNAP_INBOX_DIR"] = str(inbox_dir)
     process = subprocess.Popen(
-        ["node", str(ROOT / "agent" / "src" / "cli.js"), "bridge", "start", "--port", "0", "--json"],
+        ["node", str(ROOT / "agent" / "src" / "cli.js"), "bridge", "start", "--port", str(free_bridge_port()), "--json"],
         cwd=ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -117,7 +132,8 @@ def wait_for_download(download_dir: Path, timeout: float = 20) -> Path:
     while time.time() < deadline:
         complete = sorted(download_dir.glob("*.zip"))
         partial = list(download_dir.glob("*.part"))
-        if complete and not partial:
+        # Firefox creates an empty file under the final name before the data lands.
+        if complete and not partial and zipfile.is_zipfile(complete[-1]):
             return complete[-1]
         time.sleep(0.25)
     raise TimeoutError(f"No completed zip download appeared in {download_dir}")
@@ -233,11 +249,14 @@ def start_append_capture_for_first_entry(driver):
     wait = WebDriverWait(driver, 10)
     wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, ".entry-edit"))).click()
     wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, ".entry-editor-textarea")))
-    driver.find_element(By.XPATH, "//button[text()='Add element']").click()
+    wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "[data-add='element']"))).click()
+    # The popup runs in its own tab here, so it asks which page to capture.
+    wait.until(EC.element_to_be_clickable((By.ID, "capture-issue-page"))).click()
 
 
 def delete_newest_entry_and_wait(driver, count: int):
     wait = WebDriverWait(driver, 10)
+    wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, ".entry-edit"))).click()
     wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, ".entry-delete"))).click()
     time.sleep(0.15)
     driver.find_element(By.CSS_SELECTOR, ".entry-delete").click()
@@ -402,12 +421,12 @@ def seed_and_clear_bulk_entries(driver, popup_url: str):
     driver.get(popup_url)
     wait_for_text(driver, (By.ID, "entry-count"), "11", 10)
     WebDriverWait(driver, 10).until(
-        EC.visibility_of_element_located((By.CSS_SELECTOR, ".entries-pagination"))
+        EC.visibility_of_element_located((By.ID, "entries-pagination"))
     )
-    assert "Page 1/2" in driver.find_element(By.CSS_SELECTOR, ".entries-pagination").text
+    assert "Page 1/2" in driver.find_element(By.ID, "entries-pagination").text
     driver.save_screenshot(str(ARTIFACTS / "popup-pagination.png"))
     driver.find_element(By.XPATH, "//button[contains(., 'Older')]").click()
-    assert "Page 2/2" in driver.find_element(By.CSS_SELECTOR, ".entries-pagination").text
+    assert "Page 2/2" in driver.find_element(By.ID, "entries-pagination").text
 
     cleanup = driver.execute_async_script(
         """
@@ -432,76 +451,64 @@ def seed_and_clear_bulk_entries(driver, popup_url: str):
     wait_for_text(driver, (By.ID, "entry-count"), "1", 10)
 
 
-def open_overflow_menu(driver):
-    button = WebDriverWait(driver, 10).until(
-        EC.element_to_be_clickable((By.ID, "overflow-menu-button"))
-    )
-    expanded = button.get_attribute("aria-expanded")
-    if expanded != "true":
-        button.click()
-    WebDriverWait(driver, 10).until(
-        EC.visibility_of_element_located((By.ID, "overflow-menu"))
-    )
-
-
 def exercise_dock_visibility_toggle(driver, popup_url: str, popup_handle: str, test_handle: str):
+    wait = WebDriverWait(driver, 10)
+    switch_to_test_tab(driver, test_handle)
+    click_dock_button(driver, "close")
+    wait.until(lambda current: not current.find_elements(By.CSS_SELECTOR, ".agentsnap-dock"))
+
     if not valid_handle(driver, popup_handle):
         popup_handle = open_popup(driver, popup_url)
     driver.switch_to.window(popup_handle)
     driver.get(popup_url)
-    open_overflow_menu(driver)
-    toggle = WebDriverWait(driver, 10).until(
-        EC.element_to_be_clickable((By.ID, "toggle-dock"))
-    )
-    wait_for_text(driver, (By.ID, "toggle-dock"), "Hide floating shortcuts", 10)
-    toggle.click()
-    open_overflow_menu(driver)
-    wait_for_text(driver, (By.ID, "toggle-dock"), "Show floating shortcuts", 10)
+    toggle = wait.until(EC.element_to_be_clickable((By.ID, "toggle-dock")))
+    wait.until(lambda _current: toggle.get_attribute("aria-pressed") == "false")
     driver.save_screenshot(str(ARTIFACTS / "popup-dock-hidden-toggle.png"))
-
-    switch_to_test_tab(driver, test_handle)
-    WebDriverWait(driver, 10).until(
-        lambda current: not current.find_elements(By.CSS_SELECTOR, ".agentsnap-dock")
-    )
-
-    driver.switch_to.window(popup_handle)
-    open_overflow_menu(driver)
-    toggle = WebDriverWait(driver, 10).until(
-        EC.element_to_be_clickable((By.ID, "toggle-dock"))
-    )
     toggle.click()
-    open_overflow_menu(driver)
-    wait_for_text(driver, (By.ID, "toggle-dock"), "Hide floating shortcuts", 10)
-    driver.save_screenshot(str(ARTIFACTS / "popup-dock-visible-toggle.png"))
+    wait.until(lambda _current: toggle.get_attribute("aria-pressed") == "true")
 
     switch_to_test_tab(driver, test_handle)
-    WebDriverWait(driver, 10).until(
-        EC.visibility_of_element_located((By.CSS_SELECTOR, ".agentsnap-dock"))
-    )
+    wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, ".agentsnap-dock")))
     driver.save_screenshot(str(ARTIFACTS / "dock-restored-from-popup.png"))
     return popup_handle
 
 
-def exercise_project_delete(driver, popup_url: str):
-    popup_handle = open_popup(driver, popup_url)
-    driver.switch_to.window(popup_handle)
+def exercise_project_delete(driver, settings_url: str, popup_url: str):
+    # The settings page redraws when it hears from the agent, so look elements up again.
+    wait = WebDriverWait(driver, 10, ignored_exceptions=[StaleElementReferenceException])
+    def click(by, selector):
+        wait.until(lambda current: current.find_element(by, selector).click() or True)
+
+    def open_project_settings():
+        driver.get(f"{settings_url}#projects")
+        name = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "[data-project-id] .project-name")))
+        assert name.get_attribute("aria-expanded") == "true", "the active project should be open"
+        click(By.XPATH, "//button[@role='tab' and text()='Settings']")
+
+    open_project_settings()
+    wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "input.website"))).send_keys("half-typed")
+    driver.execute_async_script(
+        """
+        const done = arguments[arguments.length - 1];
+        browser.runtime.sendMessage({ type: 'agentsnap:save-agent-inbox-settings', agentInboxUrl: '', agentInboxToken: '', agentInboxAutoSend: false }).then(done, done);
+        """
+    )
+    time.sleep(6)
+    typed = driver.find_element(By.CSS_SELECTOR, "input.website").get_attribute("value")
+    assert typed == "half-typed", f"an agent update wiped what was being typed: {typed!r}"
+
+    driver.refresh()
+    open_project_settings()
+    click(By.CSS_SELECTOR, ".delete-project")
+    wait.until(EC.text_to_be_present_in_element((By.CSS_SELECTOR, ".delete-project"), "Confirm delete"))
+    click(By.CSS_SELECTOR, ".delete-project")
+    wait.until(lambda current: not current.find_elements(By.CSS_SELECTOR, "[data-project-id]"))
+
     driver.get(popup_url)
-    open_overflow_menu(driver)
-    delete_button = WebDriverWait(driver, 10).until(
-        EC.element_to_be_clickable((By.ID, "delete-project"))
-    )
-    assert delete_button.text == "Delete project"
-    delete_button.click()
-    wait_for_text(driver, (By.ID, "delete-project"), "Confirm delete", 10)
-    driver.save_screenshot(str(ARTIFACTS / "popup-project-delete-confirm.png"))
-    delete_button.click()
-    WebDriverWait(driver, 10).until(
-        EC.visibility_of_element_located((By.ID, "welcome-text"))
-    )
+    wait.until(EC.visibility_of_element_located((By.ID, "welcome-text")))
     assert not driver.find_element(By.ID, "project-panel").is_displayed(), "project panel should hide after deletion"
     assert not driver.find_element(By.ID, "entries-panel").is_displayed(), "entries panel should hide after deletion"
     driver.save_screenshot(str(ARTIFACTS / "popup-project-deleted.png"))
-    return popup_handle
 
 
 def exercise_copy_messages(driver):
@@ -534,36 +541,74 @@ def exercise_copy_messages(driver):
     return result
 
 
-def configure_agent_inbox(driver, connection: dict):
-    open_overflow_menu(driver)
-    WebDriverWait(driver, 10).until(
-        EC.element_to_be_clickable((By.ID, "agent-settings-menu"))
-    ).click()
-    url_input = WebDriverWait(driver, 10).until(
-        EC.visibility_of_element_located((By.ID, "agent-inbox-url"))
+def pair_agent(driver, settings_url: str, inbox_dir: Path, connection: dict):
+    """Pair through the settings page, as a user would: the agent gives a code."""
+    wait = WebDriverWait(driver, 15)
+    driver.get(f"{settings_url}#agent")
+    auto_send = wait.until(EC.presence_of_element_located((By.ID, "auto-send")))
+    assert auto_send.get_attribute("aria-pressed") == "false", "auto-send must default to off"
+    output = subprocess.run(
+        ["node", str(ROOT / "agent" / "src" / "cli.js"), "pair", "--inbox", str(inbox_dir)],
+        cwd=ROOT, text=True, capture_output=True, check=True,
+    ).stdout
+    code = re.search(r"\d{6}", output).group(0)
+    wait.until(EC.visibility_of_element_located((By.ID, "pair-code"))).send_keys(code)
+    busy = driver.execute_script("const b = document.getElementById('pair'); b.click(); return [b.disabled, b.textContent]")
+    assert busy == [True, "Pairing…"], f"no feedback while pairing: {busy}"
+    wait_for_text(driver, (By.ID, "agent-state"), "Connected", 20)
+    assert connection["url"] in driver.find_element(By.ID, "agent-url").text
+    driver.save_screenshot(str(ARTIFACTS / "settings-agent-paired.png"))
+
+
+def run_agent(inbox_dir: Path, expression: str):
+    """Call the agent's side of the conversation, as its MCP tools do."""
+    script = (
+        "const r=require('./agent/src/replies.js');const dir=process.argv[1];"
+        f"(async()=>process.stdout.write(JSON.stringify(await ({expression}))))()"
+        ".catch((e)=>{console.error(e);process.exit(1)});"
     )
-    token_input = driver.find_element(By.ID, "agent-inbox-token")
-    auto_send = driver.find_element(By.ID, "agent-inbox-autosend")
-    assert not auto_send.is_selected(), "auto-send must default to off"
-    url_input.clear()
-    url_input.send_keys(connection["url"])
-    token_input.clear()
-    token_input.send_keys(connection["token"])
-    driver.save_screenshot(str(ARTIFACTS / "popup-agent-settings.png"))
-    driver.find_element(By.ID, "save-agent-settings").click()
-    wait_for_text(driver, (By.ID, "status"), "Agent inbox settings saved.", 10)
-    driver.find_element(By.ID, "agent-settings-close").click()
-    WebDriverWait(driver, 10).until(
-        lambda current: not current.find_element(By.ID, "agent-settings-panel").is_displayed()
-    )
+    result = subprocess.run(["node", "-e", script, str(inbox_dir)], cwd=ROOT, text=True, capture_output=True, check=True)
+    return json.loads(result.stdout)
+
+
+def exercise_two_way(driver, inbox_dir: Path, popup_url: str, popup_handle: str, test_handle: str):
+    wait = WebDriverWait(driver, 30)
+    events = [json.loads(line) for line in (inbox_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    sent = [event for event in events if event["type"] == "agentsnap.project.sent"][-1]
+    issues = json.loads((inbox_dir / sent["payloadPath"] / "issues.json").read_text(encoding="utf-8"))
+    issue_id = json.dumps(issues["issues"][0]["id"])
+
+    question = run_agent(inbox_dir, f"r.askUser(dir, {issue_id}, 'Which screen width?')")
+    switch_to_test_tab(driver, test_handle)
+    answer = wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, ".agentsnap-prompt textarea")))
+    answer.send_keys("390px")
+    driver.save_screenshot(str(ARTIFACTS / "prompt-question.png"))
+    driver.find_element(By.CSS_SELECTOR, ".agentsnap-prompt [data-answer='primary']").click()
+    wait.until(lambda current: not current.find_elements(By.CSS_SELECTOR, ".agentsnap-prompt"))
+    reply = run_agent(inbox_dir, f"r.getRequest(dir, {json.dumps(question['id'])})")
+    assert reply["response"]["answer"] == "390px", reply
+
+    fixed = run_agent(inbox_dir, f"r.updateIssue(dir, {issue_id}, 'fixed', 'Padding adjusted')")
+    driver.switch_to.window(popup_handle)
+    driver.get(popup_url)
+    check = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, ".entry-act")))
+    assert check.text == "Check on page", check.text
+    driver.save_screenshot(str(ARTIFACTS / "popup-fixed-by-agent.png"))
+    check.click()
+    switch_to_test_tab(driver, test_handle)
+    verdict = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, ".agentsnap-prompt [data-answer='primary']")))
+    driver.save_screenshot(str(ARTIFACTS / "prompt-verify.png"))
+    verdict.click()
+    wait.until(lambda current: not current.find_elements(By.CSS_SELECTOR, ".agentsnap-prompt"))
+    reply = run_agent(inbox_dir, f"r.getRequest(dir, {json.dumps(fixed['requestId'])})")
+    assert reply["response"]["verdict"] == "verified", reply
 
 
 def exercise_send_to_agent(driver, inbox_dir: Path, connection: dict):
-    open_overflow_menu(driver)
     WebDriverWait(driver, 10).until(
         EC.element_to_be_clickable((By.ID, "send-project-agent"))
     ).click()
-    wait_for_text(driver, (By.ID, "status"), "Project sent to agent inbox", 15)
+    wait_for_text(driver, (By.ID, "status"), "Project sent to your agent", 15)
 
     events_path = inbox_dir / "events.jsonl"
     deadline = time.time() + 10
@@ -857,6 +902,7 @@ def main() -> int:
 
         actual_uuid = extension_uuid_from_profile(driver, EXTENSION_ID) or extension_uuid
         popup_url = f"moz-extension://{actual_uuid}/popup/popup.html"
+        settings_url = f"moz-extension://{actual_uuid}/options/options.html"
 
         driver.get(test_url)
         test_handle = driver.current_window_handle
@@ -864,12 +910,13 @@ def main() -> int:
 
         popup_handle = open_popup(driver, popup_url)
         wait = WebDriverWait(driver, 10)
-        driver.find_element(By.ID, "create-project-cta").click()
         project_input = wait.until(EC.visibility_of_element_located((By.ID, "project-name")))
         project_input.send_keys(PROJECT_NAME)
         driver.find_element(By.ID, "create-project").click()
-        wait_for_text(driver, (By.ID, "active-project-meta"), "0 entries", 10)
-        configure_agent_inbox(driver, bridge_connection)
+        wait_for_text(driver, (By.ID, "active-project-meta"), "0 issues", 10)
+        pair_agent(driver, settings_url, agent_inbox_dir, bridge_connection)
+        driver.get(popup_url)
+        wait.until(EC.element_to_be_clickable((By.ID, "capture-element")))
 
         driver.find_element(By.ID, "capture-element").click()
         switch_to_test_tab(driver, test_handle)
@@ -898,9 +945,10 @@ def main() -> int:
         wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, ".agentsnap-note-panel")))
         driver.find_element(By.XPATH, "//form[contains(@class, 'agentsnap-note-panel')]//button[contains(., '+ Region')]").click()
         dispatch_region_drag(driver, (45, 130), (390, 330))
-        wait.until(
-            EC.visibility_of_element_located((By.XPATH, "//*[contains(text(), '4 captures attached')]"))
-        )
+        wait.until(lambda current: len(current.find_elements(By.CSS_SELECTOR, ".agentsnap-thumb")) == 4)
+        for chip in driver.find_elements(By.CSS_SELECTOR, ".agentsnap-chip"):
+            assert chip.get_attribute("aria-pressed") == "false", "evidence should be off by default"
+            chip.click()
         fill_and_save_capture(driver, ELEMENT_NOTE, ARTIFACTS / "02-multicapture-note.png")
 
         if not valid_handle(driver, popup_handle):
@@ -945,6 +993,7 @@ def main() -> int:
         driver.save_screenshot(str(ARTIFACTS / "04-popup-entries.png"))
         exercise_copy_messages(driver)
         exercise_send_to_agent(driver, agent_inbox_dir, bridge_connection)
+        exercise_two_way(driver, agent_inbox_dir, popup_url, popup_handle, test_handle)
 
         switch_to_test_tab(driver, test_handle)
         popup_handle = exercise_dock_visibility_toggle(driver, popup_url, popup_handle, test_handle)
@@ -956,7 +1005,7 @@ def main() -> int:
         driver.switch_to.window(popup_handle)
         driver.get(popup_url)
         exercise_auto_send_offline(driver)
-        exercise_project_delete(driver, popup_url)
+        exercise_project_delete(driver, settings_url, popup_url)
         shutil.copy2(zip_path, ARTIFACTS / zip_path.name)
         with zipfile.ZipFile(zip_path) as archive:
             for index, asset in enumerate(assets, start=1):

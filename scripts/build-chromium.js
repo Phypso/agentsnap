@@ -5,7 +5,7 @@ const path = require("node:path");
 const AgentSnapZip = require("../shared/zip.js");
 
 const ROOT_DIR = path.resolve(__dirname, "..");
-const RUNTIME_DIRECTORIES = ["background", "content", "popup", "shared", "icons", "welcome"];
+const RUNTIME_DIRECTORIES = ["background", "content", "popup", "options", "shared", "icons", "welcome"];
 const RUNTIME_FILES = ["LICENSE"];
 const EXCLUDED_RUNTIME_FILES = new Set(["icons/agentsnap-icon-source.png"]);
 const SERVICE_WORKER_INPUTS = [
@@ -13,6 +13,9 @@ const SERVICE_WORKER_INPUTS = [
   "shared/markdown.js",
   "shared/issues.js",
   "shared/zip.js",
+  "shared/settings.js",
+  "shared/annotate.js",
+  "background/agent.js",
   "background/background.js"
 ];
 const POLYFILL_SOURCE = path.join("node_modules", "webextension-polyfill", "dist", "browser-polyfill.min.js");

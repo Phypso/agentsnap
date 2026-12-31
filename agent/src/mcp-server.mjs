@@ -5,6 +5,10 @@ import { z } from "zod";
 
 const require = createRequire(import.meta.url);
 const inbox = require("./inbox.js");
+const replies = require("./replies.js");
+const { BRIDGE_PORTS, isAgentSnapBridge, startBridge } = require("./bridge.js");
+const { envValue } = require("./config.js");
+const { version } = require("../package.json");
 
 const MCP_WAIT_CAP_SECONDS = 55;
 
@@ -37,8 +41,50 @@ function variableValue(value) {
 
 const server = new McpServer({
   name: "agentsnap",
-  version: "1.1.0"
+  version
 });
+
+/* The browser talks to whichever agent process holds the port. If that one
+   exits, another takes over on its next try. */
+let bridge = null;
+let bridgeError = "";
+let bridgeStarting = null;
+
+/* The address of another agent process already serving the browser. */
+let peerUrl = "";
+
+async function openBridge() {
+  const configured = envValue("AGENTSNAP_BRIDGE_PORT") || envValue("AGENTSNAP_BRIDGE_URL");
+  peerUrl = "";
+  for (const port of configured ? [undefined] : BRIDGE_PORTS) {
+    try {
+      bridge = await startBridge({ inboxDir: resolveInboxDir(), port });
+      bridgeError = "";
+      return;
+    } catch (error) {
+      if (error.code !== "EADDRINUSE") {
+        bridgeError = String(error.message || error);
+        if (error.code !== "EACCES") return;
+      } else if (port === undefined) {
+        bridgeError = "";
+        return;
+      } else if (await isAgentSnapBridge(port)) {
+        peerUrl = `http://127.0.0.1:${port}`;
+        bridgeError = "";
+        return;
+      }
+    }
+  }
+  bridgeError = bridgeError || `None of the ports ${BRIDGE_PORTS.join(", ")} is free. Set AGENTSNAP_BRIDGE_PORT.`;
+}
+
+async function ensureBridge() {
+  if (bridge || envValue("AGENTSNAP_NO_BRIDGE")) return;
+  bridgeStarting = bridgeStarting || openBridge().finally(() => {
+    bridgeStarting = null;
+  });
+  await bridgeStarting;
+}
 
 server.registerTool(
   "agentsnap_status",
@@ -46,7 +92,82 @@ server.registerTool(
     title: "AgentSnap inbox status",
     description: "Report the local AgentSnap inbox path, event count, latest event, and bridge connection metadata without secrets."
   },
-  async () => resultObject(sanitizeStatus(await inbox.inboxStatus(resolveInboxDir())))
+  async () => {
+    await ensureBridge();
+    return resultObject({ ...sanitizeStatus(await inbox.inboxStatus(resolveInboxDir())), bridgeUrl: bridge ? bridge.url : peerUrl || null, bridgeError: bridgeError || null });
+  }
+);
+
+const issueId = z.string().min(1).describe("Issue id from the issues.json of a payload");
+
+server.registerTool(
+  "agentsnap_pair",
+  {
+    title: "Pair the AgentSnap extension",
+    description: "Create a 6-digit code the user types in the AgentSnap settings page (Agent section) to connect the browser. Show the code to the user. It expires after 2 minutes."
+  },
+  async () => {
+    await ensureBridge();
+    if (bridgeError) throw new Error(`The AgentSnap bridge could not start: ${bridgeError}`);
+    const pairing = await replies.createPairingCode(resolveInboxDir());
+    return resultObject({
+      ...pairing,
+      bridgeUrl: bridge ? bridge.url : peerUrl || null,
+      instructions: "Tell the user: open AgentSnap settings, Agent, and type this code."
+    });
+  }
+);
+
+server.registerTool(
+  "agentsnap_update_issue",
+  {
+    title: "Report progress on an issue",
+    description: "Show the user where you are on an issue: seen, working or fixed. 'fixed' asks them to check it on the page; wait for their verdict with agentsnap_wait_for_reply.",
+    inputSchema: { issueId, status: z.enum(replies.STATUSES), message: z.string().max(2000).optional() }
+  },
+  async (input) => {
+    await ensureBridge();
+    return resultObject(await replies.updateIssue(resolveInboxDir(), input.issueId, input.status, input.message));
+  }
+);
+
+server.registerTool(
+  "agentsnap_ask",
+  {
+    title: "Ask the user about an issue",
+    description: "Show a short question on the user's page. Returns a request id to pass to agentsnap_wait_for_reply.",
+    inputSchema: { issueId, question: z.string().min(1).max(2000) }
+  },
+  async (input) => {
+    await ensureBridge();
+    return resultObject(await replies.askUser(resolveInboxDir(), input.issueId, input.question));
+  }
+);
+
+server.registerTool(
+  "agentsnap_request_evidence",
+  {
+    title: "Ask for more evidence",
+    description: "Ask the user to include evidence that was left out (see omittedEvidence in issues.json). Nothing is sent unless they accept.",
+    inputSchema: { issueId, evidence: z.array(z.enum(replies.EVIDENCE_KINDS)).min(1), reason: z.string().max(2000).optional() }
+  },
+  async (input) => {
+    await ensureBridge();
+    return resultObject(await replies.requestEvidence(resolveInboxDir(), input.issueId, input.evidence, input.reason));
+  }
+);
+
+server.registerTool(
+  "agentsnap_wait_for_reply",
+  {
+    title: "Wait for the user's reply",
+    description: "Block until the user answers a question, evidence request or fix check, or the bounded timeout expires.",
+    inputSchema: { requestId: z.string().min(1), timeoutSeconds: z.number().min(1).max(MCP_WAIT_CAP_SECONDS).optional() }
+  },
+  async ({ requestId, timeoutSeconds }) => {
+    await ensureBridge();
+    return resultObject(await replies.waitForReply(resolveInboxDir(), requestId, Math.min(timeoutSeconds || 30, MCP_WAIT_CAP_SECONDS)));
+  }
 );
 
 server.registerTool(
@@ -225,3 +346,7 @@ server.registerPrompt(
 );
 
 await server.connect(new StdioServerTransport());
+/* The bridge would keep the process alive after the agent has gone. */
+process.stdin.on("end", () => process.exit(0));
+await ensureBridge();
+setInterval(() => ensureBridge().catch(() => {}), 5000).unref();

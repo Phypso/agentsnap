@@ -1,0 +1,35 @@
+{
+  "name": "agentsnap-mcp",
+  "version": "1.2.0",
+  "description": "Local MCP server and bridge for the AgentSnap browser extension: visual QA issues from your browser to your coding agent.",
+  "license": "MPL-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Phypso/agentsnap.git",
+    "directory": "agent"
+  },
+  "homepage": "https://github.com/Phypso/agentsnap#readme",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "qa",
+    "browser-extension",
+    "coding-agent"
+  ],
+  "bin": {
+    "agentsnap-mcp": "src/cli.js"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "SKILL.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  }
+}

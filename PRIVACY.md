@@ -1,7 +1,7 @@
 # Privacy Policy
 
 **Extension:** AgentSnap
-**Last updated:** December 14, 2026
+**Last updated:** December 30, 2026
 
 AgentSnap is a local-first browser extension. **The developer does not collect, transmit, sell, rent, or share your data**, and the extension does not send your data to any server operated by the developer or by third parties.
 
@@ -14,7 +14,9 @@ To work, AgentSnap saves the following on your device, using your browser's loca
 - Diagnostics (bounded in size, with sensitive query parameters redacted)
 - Your settings
 
-This data never leaves your device unless you choose to export or copy it.
+This data never leaves your device unless you export it, copy it, or send it to your own local agent.
+
+CSS, HTML, console, network and environment details are collected with a capture but left out of exports and agent handoffs unless you turn them on. They stay in the browser's local storage until you delete the issue.
 
 ## What AgentSnap does not do
 
@@ -24,17 +26,22 @@ This data never leaves your device unless you choose to export or copy it.
 - No loading or executing remotely hosted code
 - No use of your data for creditworthiness, lending, or unrelated purposes
 
+## Hidden content
+
+AgentSnap paints over and removes detected passwords, email addresses, card numbers and tokens, and the zones you mark, before a capture is stored. Detection is pattern based and can miss things. Content inside cross-origin iframes cannot be inspected, so it is not detected automatically. When you draw on a capture, the unmarked image is kept alongside it, except for areas you black out, which are removed from both.
+
 ## Exports and copying
 
 Exports and copy-to-clipboard happen only when you trigger them. Captured page content may include text or screenshots from websites you visit, so review any export before sharing it with others.
 
 ## Optional agent bridge
 
-The agent bridge is **off by default**. When you enable it, it:
+The agent bridge is **off until you pair it**. It is a program you run on your own computer, and it:
 
 - listens on localhost only (not reachable from other machines),
-- requires a local bearer token for every request, and
-- writes payloads to a local inbox folder on your computer.
+- requires a local token, which the extension receives when you type a one-time pairing code,
+- writes what you send to a local inbox folder on your computer, and
+- lets your agent show progress, questions and requests in the browser. Extra evidence is only sent if you accept.
 
 Nothing is sent over the internet by the bridge. Any tool or agent you connect to that local inbox is outside AgentSnap's control and governed by its own privacy practices.
 

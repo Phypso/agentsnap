@@ -228,6 +228,9 @@
 
     if (capture.assetPath) {
       lines.push("", `![Issue ${entryNumber} ${label}](${capture.assetPath})`, "");
+      if (capture.originalAssetPath) {
+        lines.push(`The marks on this screenshot were drawn by the reporter. Clean copy: ${mdCode(capture.originalAssetPath)}`, "");
+      }
     }
 
     if (capture.element && capture.element.outerHtmlSnippet) {
@@ -247,6 +250,9 @@
     pushField(lines, "Captured", formatDate(entry.capturedAt || (captures[0] && captures[0].capturedAt)));
     pushField(lines, "Updated", formatDate(entry.updatedAt));
     pushField(lines, "Capture count", captures.length);
+    if (Array.isArray(entry.omittedEvidence) && entry.omittedEvidence.length > 0) {
+      pushField(lines, "Collected but not included", entry.omittedEvidence.join(", "));
+    }
     lines.push("", "### User note", "", String(entry.note || "(none)").trim() || "(none)", "");
     captures.forEach((capture, index) => {
       lines.push(buildCaptureSection(capture, entry.number || 0, index), "");
@@ -347,6 +353,8 @@
       `2. Treat \`issues.json\` as the structured source of truth (schemaVersion ${schemaVersion}). It contains the same issues and captures in machine-readable form, including normalized metadata, environment data, curated computed styles, and diagnostics.`,
       "3. Files under `assets/` are the cropped PNG screenshots referenced from `ISSUES.md` and `issues.json`. Open them when the written evidence is ambiguous; they show exactly what the user saw.",
       "4. Asset paths in `ISSUES.md` and `issues.json` are relative to the root of this bundle.",
+      "5. Coloured marks on a screenshot that has an `originalAssetPath` were drawn by the reporter; they are not part of the page. Dark boxes cover content the reporter hid.",
+      "6. `omittedEvidence` lists data that was collected but not sent. If you need it, ask for it (MCP tool `agentsnap_request_evidence`) or ask the user.",
       "",
       "## Trust and limitations",
       "",

@@ -172,6 +172,8 @@
       environment: serializeEnvironment(capture.environment),
       diagnostics: serializeDiagnostics(capture.diagnostics),
       assetPath: capture.assetPath ? text(capture.assetPath) : null,
+      originalAssetPath: capture.originalAssetPath ? text(capture.originalAssetPath) : null,
+      annotated: Boolean(capture.originalAssetPath),
       screenshotError: capture.screenshotError ? text(capture.screenshotError) : null
     };
   }
@@ -182,6 +184,7 @@
       id: text(entry.id),
       number: Number(entry.number) || 0,
       userNote: text(entry.note),
+      omittedEvidence: Array.isArray(entry.omittedEvidence) ? [...entry.omittedEvidence] : [],
       capturedAt: text(entry.capturedAt) || (captures[0] ? captures[0].capturedAt : ""),
       updatedAt: text(entry.updatedAt) || text(entry.capturedAt),
       captures

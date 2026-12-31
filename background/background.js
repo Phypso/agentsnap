@@ -1,15 +1,12 @@
-/* global browser, AgentSnapMarkdown, AgentSnapZip, AgentSnapIssues, AgentSnapPlatform */
+/* global browser, AgentSnapMarkdown, AgentSnapZip, AgentSnapIssues, AgentSnapPlatform, AgentSnapSettings, AgentSnapAnnotate */
 
 const AGENTSNAP_STORAGE_KEYS = {
   projects: "projects",
   activeProjectId: "activeProjectId"
 };
 const DOCK_HIDDEN_KEY = "agentsnapDockHidden";
-const AGENT_INBOX_KEYS = {
-  url: "agentInboxUrl",
-  token: "agentInboxToken",
-  autoSend: "agentInboxAutoSend"
-};
+const ZONES_KEY = "agentsnapZones";
+const LAST_SITE_KEY = "agentsnapLastSite";
 
 function createId(prefix) {
   if (typeof crypto !== "undefined" && crypto.randomUUID) {
@@ -213,8 +210,17 @@ function sanitizeCaptureItem(payload) {
     environment: sanitizeEnvironment(payload.environment),
     diagnostics: sanitizeDiagnostics(payload.diagnostics),
     screenshotDataUrl: sanitizeScreenshotDataUrl(payload.screenshotDataUrl),
+    annotatedDataUrl: sanitizeScreenshotDataUrl(payload.annotatedDataUrl),
+    strokes: AgentSnapAnnotate.sanitizeStrokes(payload.strokes),
     screenshotError: requireString(payload.screenshotError).slice(0, 500) || null
   };
+}
+
+function sanitizeEvidence(evidence) {
+  if (!evidence || typeof evidence !== "object") return null;
+  const output = {};
+  for (const kind of AgentSnapSettings.EVIDENCE_KINDS) output[kind] = Boolean(evidence[kind]);
+  return output;
 }
 
 function sanitizeIssuePayload(payload) {
@@ -225,6 +231,7 @@ function sanitizeIssuePayload(payload) {
   if (captures.length === 0) throw new Error("At least one capture is required");
   return {
     note: note.slice(0, 5000),
+    evidence: sanitizeEvidence(payload.evidence),
     captures
   };
 }
@@ -256,6 +263,8 @@ function normalizeEntry(entry) {
     note: requireString(entry.note),
     capturedAt: entry.capturedAt || captures[0].capturedAt || new Date().toISOString(),
     updatedAt: entry.updatedAt || entry.capturedAt || captures[0].capturedAt || new Date().toISOString(),
+    evidence: entry.evidence || null,
+    sentAt: entry.sentAt || null,
     captures
   };
 }
@@ -448,7 +457,7 @@ async function saveState(state) {
   });
 }
 
-function entrySummary(entry) {
+function entrySummary(entry, settings, project) {
   const captures = entry.captures || [];
   return {
     id: entry.id,
@@ -456,34 +465,106 @@ function entrySummary(entry) {
     note: entry.note,
     capturedAt: entry.capturedAt,
     updatedAt: entry.updatedAt,
+    sentAt: entry.sentAt || null,
     captureCount: captures.length,
     captureTypes: captures.map((capture) => capture.type),
+    captureIds: captures.map((capture) => capture.id),
     firstUrl: captures[0] ? captures[0].url : "",
-    hasScreenshots: captures.some((capture) => Boolean(capture.assetPath))
+    hasScreenshots: captures.some((capture) => Boolean(capture.assetPath)),
+    evidence: AgentSnapSettings.entryEvidence(settings, project, entry),
+    evidenceCounts: AgentSnapSettings.evidenceCounts(captures)
   };
 }
 
-function projectSummary(project) {
+function projectSummary(project, settings) {
   if (!project) return null;
   return {
     id: project.id,
     name: project.name,
     slug: project.slug,
+    website: project.website || "",
+    overrides: AgentSnapSettings.normalizeOverrides(project.overrides),
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
-    entries: (project.entries || []).map(entrySummary)
+    entries: (project.entries || []).map((entry) => entrySummary(entry, settings, project))
   };
 }
 
-function stateForPopup(state) {
+async function stateForPopup(state) {
+  const settings = await loadSettings();
   const projects = Object.values(state.projects)
-    .map(projectSummary)
+    .map((project) => projectSummary(project, settings))
     .sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
   return {
     projects,
+    settings,
+    agent: await cachedAgentState(),
     activeProjectId: state.activeProjectId,
-    activeProject: state.activeProjectId ? projectSummary(state.projects[state.activeProjectId]) : null
+    activeProject: state.activeProjectId ? projectSummary(state.projects[state.activeProjectId], settings) : null
   };
+}
+
+async function loadSettings() {
+  const stored = await browser.storage.local.get(AgentSnapSettings.SETTINGS_KEY);
+  return AgentSnapSettings.normalizeSettings(stored[AgentSnapSettings.SETTINGS_KEY]);
+}
+
+async function saveSettings(patch) {
+  const current = await loadSettings();
+  const next = AgentSnapSettings.normalizeSettings({
+    evidence: { ...current.evidence, ...(patch && patch.evidence) },
+    autoHide: { ...current.autoHide, ...(patch && patch.autoHide) },
+    agentMayAsk: patch && typeof patch.agentMayAsk === "boolean" ? patch.agentMayAsk : current.agentMayAsk
+  });
+  await browser.storage.local.set({ [AgentSnapSettings.SETTINGS_KEY]: next });
+  return { settings: next };
+}
+
+/* A project bound to the page's website becomes the active one. */
+async function selectProjectForUrl(url) {
+  const state = await loadState();
+  if (!/^https?:/i.test(String(url || ""))) return state;
+  const site = AgentSnapSettings.siteOf(url);
+  const stored = await browser.storage.local.get(LAST_SITE_KEY);
+  if (stored[LAST_SITE_KEY] === site) return state;
+  await browser.storage.local.set({ [LAST_SITE_KEY]: site });
+  const match = AgentSnapSettings.projectForUrl(Object.values(state.projects), url);
+  if (match && match.id !== state.activeProjectId) {
+    state.activeProjectId = match.id;
+    await saveState(state);
+  }
+  return state;
+}
+
+async function loadZones() {
+  const stored = await browser.storage.local.get(ZONES_KEY);
+  return Array.isArray(stored[ZONES_KEY]) ? stored[ZONES_KEY] : [];
+}
+
+async function addZone(zone) {
+  const rect = sanitizeRect(zone && zone.rect);
+  const origin = requireString(zone && zone.origin).slice(0, 300);
+  if (!rect || !origin || rect.width < 4 || rect.height < 4) throw new Error("The zone is too small");
+  const saved = {
+    id: createId("zone"),
+    origin,
+    path: requireString(zone.path).slice(0, 500),
+    label: requireString(zone.label).replace(/\s+/g, " ").trim().slice(0, 60),
+    fixed: Boolean(zone.fixed),
+    anchor: requireString(zone.anchor).slice(0, 1000),
+    offset: zone.offset ? { x: Number(zone.offset.x) || 0, y: Number(zone.offset.y) || 0 } : null,
+    rect
+  };
+  const zones = await loadZones();
+  zones.push(saved);
+  await browser.storage.local.set({ [ZONES_KEY]: zones.slice(-100) });
+  return { zone: saved };
+}
+
+async function removeZone(zoneId) {
+  const zones = (await loadZones()).filter((zone) => zone.id !== zoneId);
+  await browser.storage.local.set({ [ZONES_KEY]: zones });
+  return { zones };
 }
 
 async function getActiveTab() {
@@ -527,7 +608,7 @@ async function injectContentScript(tabId) {
   if (!browser.scripting) throw new Error("Browser scripting API is unavailable");
   await browser.scripting.insertCSS({
     target: { tabId },
-    files: ["content/content.css"]
+    files: ["content/content.css", "content/viewer.css"]
   });
   await browser.scripting.executeScript({
     target: { tabId },
@@ -541,7 +622,7 @@ async function injectContentScript(tabId) {
   });
   await browser.scripting.executeScript({
     target: { tabId },
-    files: ["shared/selectors.js", "shared/screenshot.js", "content/content.js"],
+    files: ["shared/selectors.js", "shared/screenshot.js", "shared/settings.js", "shared/redact.js", "shared/annotate.js", "content/viewer.js", "content/covers.js", "content/prompts.js", "content/content.js"],
     world: "ISOLATED"
   });
 }
@@ -582,6 +663,13 @@ function nextEntryNumber(entries) {
   return entries.reduce((highest, entry) => Math.max(highest, Number(entry.number) || 0), 0) + 1;
 }
 
+function nextCaptureIndex(captures) {
+  return (captures || []).reduce((highest, capture) => {
+    const match = /^assets\/\d+-(\d+)-/.exec(capture.assetPath || "");
+    return Math.max(highest, match ? Number(match[1]) : 0);
+  }, (captures || []).length);
+}
+
 function makeAssetPath(entryNumber, captureIndex, note) {
   const issue = String(entryNumber).padStart(3, "0");
   const capture = String(captureIndex + 1).padStart(2, "0");
@@ -591,6 +679,43 @@ function makeAssetPath(entryNumber, captureIndex, note) {
 
 function screenshotKey(captureId) {
   return `screenshot:${captureId}`;
+}
+
+function annotatedKey(captureId) {
+  return `annotated:${captureId}`;
+}
+
+/* Adds the drawn-on image as each capture's main asset, keeping the clean copy beside it. */
+async function collectAssets(project) {
+  const captures = (project.entries || []).flatMap((entry) => entry.captures || []).filter((capture) => capture.assetPath);
+  const keys = captures.flatMap((capture) => [screenshotKey(capture.id), annotatedKey(capture.id)]);
+  const images = keys.length > 0 ? await browser.storage.local.get(keys) : {};
+  const assets = [];
+  const originals = new Map();
+  for (const capture of captures) {
+    const clean = images[screenshotKey(capture.id)];
+    const annotated = images[annotatedKey(capture.id)];
+    if (annotated) {
+      assets.push({ path: capture.assetPath, dataUrl: annotated, modified: capture.capturedAt });
+      if (clean) {
+        const originalPath = capture.assetPath.replace(/\.png$/, "-original.png");
+        originals.set(capture.id, originalPath);
+        assets.push({ path: originalPath, dataUrl: clean, modified: capture.capturedAt });
+      }
+    } else if (clean) {
+      assets.push({ path: capture.assetPath, dataUrl: clean, modified: capture.capturedAt });
+    }
+  }
+  const withOriginals = {
+    ...project,
+    entries: (project.entries || []).map((entry) => ({
+      ...entry,
+      captures: (entry.captures || []).map((capture) => (
+        originals.has(capture.id) ? { ...capture, originalAssetPath: originals.get(capture.id) } : capture
+      ))
+    }))
+  };
+  return { project: withOriginals, assets };
 }
 
 function prepareCaptureForStorage(capture, entryNumber, captureIndex, note) {
@@ -608,11 +733,13 @@ function prepareCaptureForStorage(capture, entryNumber, captureIndex, note) {
     environment: capture.environment,
     diagnostics: capture.diagnostics,
     assetPath: screenshotDataUrl ? makeAssetPath(entryNumber, captureIndex, note) : null,
-    screenshotError: capture.screenshotError || null
+    screenshotError: capture.screenshotError || null,
+    strokes: capture.strokes || []
   };
   return {
     capture: stored,
-    screenshotDataUrl
+    screenshotDataUrl,
+    annotatedDataUrl: stored.strokes.length > 0 ? capture.annotatedDataUrl || null : null
   };
 }
 
@@ -621,6 +748,9 @@ async function storeScreenshots(preparedCaptures) {
   for (const item of preparedCaptures) {
     if (item.screenshotDataUrl) {
       values[screenshotKey(item.capture.id)] = item.screenshotDataUrl;
+    }
+    if (item.annotatedDataUrl) {
+      values[annotatedKey(item.capture.id)] = item.annotatedDataUrl;
     }
   }
   if (Object.keys(values).length > 0) {
@@ -644,6 +774,7 @@ async function saveCapture(payload) {
     note: issue.note,
     capturedAt: prepared[0].capture.capturedAt || now,
     updatedAt: now,
+    evidence: issue.evidence,
     captures: prepared.map((item) => item.capture)
   };
 
@@ -654,7 +785,8 @@ async function saveCapture(payload) {
   await storeScreenshots(prepared);
   await saveState(state);
   maybeAutoSendIssue(project.id, entry.id);
-  return { entry: entrySummary(entry), project: projectSummary(project) };
+  const settings = await loadSettings();
+  return { entry: entrySummary(entry, settings, project), project: projectSummary(project, settings) };
 }
 
 async function addCaptureToEntry(projectId, entryId, payload) {
@@ -666,7 +798,7 @@ async function addCaptureToEntry(projectId, entryId, payload) {
 
   const capturePayload = sanitizeCaptureItem(payload);
   await applyBrowserInfo(capturePayload.environment);
-  const prepared = prepareCaptureForStorage(capturePayload, entry.number, entry.captures.length, entry.note);
+  const prepared = prepareCaptureForStorage(capturePayload, entry.number, nextCaptureIndex(entry.captures), entry.note);
   entry.captures.push(prepared.capture);
   entry.updatedAt = new Date().toISOString();
   project.updatedAt = entry.updatedAt;
@@ -674,10 +806,11 @@ async function addCaptureToEntry(projectId, entryId, payload) {
   await storeScreenshots([prepared]);
   await saveState(state);
   maybeAutoSendIssue(project.id, entry.id);
-  return { entry: entrySummary(entry), project: projectSummary(project) };
+  const settings = await loadSettings();
+  return { entry: entrySummary(entry, settings, project), project: projectSummary(project, settings) };
 }
 
-async function updateEntryNote(projectId, entryId, noteValue) {
+async function updateEntryNote(projectId, entryId, noteValue, evidence) {
   const state = await loadState();
   const project = state.projects[projectId];
   if (!project) throw new Error("Project not found");
@@ -686,14 +819,16 @@ async function updateEntryNote(projectId, entryId, noteValue) {
   const note = requireString(noteValue).trim();
   if (!note) throw new Error("A user note is required");
   entry.note = note.slice(0, 5000);
+  if (evidence) entry.evidence = sanitizeEvidence(evidence);
   entry.updatedAt = new Date().toISOString();
   project.updatedAt = entry.updatedAt;
   state.projects[project.id] = project;
   await saveState(state);
-  return { entry: entrySummary(entry), project: projectSummary(project) };
+  const settings = await loadSettings();
+  return { entry: entrySummary(entry, settings, project), project: projectSummary(project, settings) };
 }
 
-async function createProject(name) {
+async function createProject(name, website) {
   const state = await loadState();
   const now = new Date().toISOString();
   const trimmedName = requireString(name).trim();
@@ -702,6 +837,8 @@ async function createProject(name) {
     id: createId("project"),
     name: projectName,
     slug: AgentSnapMarkdown.slugify(projectName, "project"),
+    website: AgentSnapSettings.siteOf(website),
+    overrides: {},
     createdAt: now,
     updatedAt: now,
     entries: []
@@ -709,7 +846,17 @@ async function createProject(name) {
   state.projects[project.id] = project;
   state.activeProjectId = project.id;
   await saveState(state);
-  return { project: projectSummary(project) };
+  return { project: projectSummary(project, await loadSettings()) };
+}
+
+async function updateProject(projectId, patch) {
+  const state = await loadState();
+  const project = state.projects[projectId];
+  if (!project) throw new Error("Project not found");
+  if (patch && typeof patch.website === "string") project.website = AgentSnapSettings.siteOf(patch.website);
+  if (patch && patch.overrides) project.overrides = AgentSnapSettings.normalizeOverrides(patch.overrides);
+  await saveState(state);
+  return { project: projectSummary(project, await loadSettings()) };
 }
 
 async function setActiveProject(projectId) {
@@ -718,11 +865,67 @@ async function setActiveProject(projectId) {
   state.activeProjectId = projectId;
   state.projects[projectId].updatedAt = state.projects[projectId].updatedAt || state.projects[projectId].createdAt;
   await saveState(state);
-  return { activeProject: projectSummary(state.projects[projectId]) };
+  return { activeProject: projectSummary(state.projects[projectId], await loadSettings()) };
 }
 
 function entryScreenshotKeys(entry) {
-  return (entry.captures || []).map((capture) => screenshotKey(capture.id));
+  return (entry.captures || []).flatMap((capture) => [screenshotKey(capture.id), annotatedKey(capture.id)]);
+}
+
+function findCapture(state, projectId, entryId, captureId) {
+  const project = state.projects[projectId];
+  if (!project) throw new Error("Project not found");
+  const entry = (project.entries || []).find((item) => item.id === entryId);
+  if (!entry) throw new Error("Issue not found");
+  const capture = captureId ? entry.captures.find((item) => item.id === captureId) : null;
+  if (captureId && !capture) throw new Error("Capture not found");
+  return { project, entry, capture };
+}
+
+async function deleteCapture(projectId, entryId, captureId) {
+  const state = await loadState();
+  const { project, entry, capture } = findCapture(state, projectId, entryId, captureId);
+  if (entry.captures.length < 2) throw new Error("An issue needs at least one capture. Delete the issue instead.");
+  entry.captures = entry.captures.filter((item) => item.id !== capture.id);
+  entry.updatedAt = new Date().toISOString();
+  project.updatedAt = entry.updatedAt;
+  await saveState(state);
+  await browser.storage.local.remove([screenshotKey(capture.id), annotatedKey(capture.id)]);
+  return { deleted: captureId };
+}
+
+async function captureImages(projectId, entryId) {
+  const state = await loadState();
+  const { entry } = findCapture(state, projectId, entryId);
+  const keys = entryScreenshotKeys(entry);
+  const images = keys.length > 0 ? await browser.storage.local.get(keys) : {};
+  return {
+    captures: entry.captures.map((capture) => ({
+      id: capture.id,
+      type: capture.type,
+      url: capture.url,
+      strokes: capture.strokes || [],
+      clean: images[screenshotKey(capture.id)] || null,
+      image: images[annotatedKey(capture.id)] || images[screenshotKey(capture.id)] || null
+    }))
+  };
+}
+
+async function saveAnnotation(message) {
+  const state = await loadState();
+  const { project, entry, capture } = findCapture(state, message.projectId, message.entryId, message.captureId);
+  const values = {};
+  const clean = sanitizeScreenshotDataUrl(message.clean);
+  const annotated = sanitizeScreenshotDataUrl(message.annotated);
+  capture.strokes = AgentSnapAnnotate.sanitizeStrokes(message.strokes);
+  if (clean) values[screenshotKey(capture.id)] = clean;
+  if (annotated && capture.strokes.length > 0) values[annotatedKey(capture.id)] = annotated;
+  else await browser.storage.local.remove(annotatedKey(capture.id));
+  if (Object.keys(values).length > 0) await browser.storage.local.set(values);
+  entry.updatedAt = new Date().toISOString();
+  project.updatedAt = entry.updatedAt;
+  await saveState(state);
+  return { saved: capture.id };
 }
 
 async function deleteEntry(projectId, entryId) {
@@ -736,7 +939,7 @@ async function deleteEntry(projectId, entryId) {
   state.projects[projectId] = project;
   await saveState(state);
   if (keys.length > 0) await browser.storage.local.remove(keys);
-  return { project: projectSummary(project) };
+  return { project: projectSummary(project, await loadSettings()) };
 }
 
 async function deleteProject(projectId) {
@@ -760,45 +963,22 @@ async function exportProject(projectId) {
 
   const projectSlug = AgentSnapMarkdown.slugify(project.slug || project.name, "agentsnap-project");
   const rootFolder = `${projectSlug}-agent-snap`;
-  const markdown = AgentSnapMarkdown.buildIssueReport(project);
+  const filtered = AgentSnapSettings.applyEvidence(project, await loadSettings());
+  const { project: bundled, assets } = await collectAssets(filtered);
+  const markdown = AgentSnapMarkdown.buildIssueReport(bundled);
   const exportedAt = new Date().toISOString();
+  const modified = project.updatedAt || project.createdAt;
   const files = [
-    {
-      name: `${rootFolder}/FIX_PROCESS.md`,
-      data: AgentSnapMarkdown.buildFixProcess(project, exportedAt),
-      modified: exportedAt
-    },
-    {
-      name: `${rootFolder}/ISSUES.md`,
-      data: markdown,
-      modified: project.updatedAt || project.createdAt
-    },
-    {
-      name: `${rootFolder}/issues.json`,
-      data: AgentSnapIssues.serializeIssuesJson(project, exportedAt),
-      modified: project.updatedAt || project.createdAt
-    },
-    {
-      name: `${rootFolder}/AGENT_PROMPT.md`,
-      data: AgentSnapMarkdown.buildAgentPrompt(project, AgentSnapIssues.SCHEMA_VERSION),
-      modified: project.updatedAt || project.createdAt
-    }
+    { name: `${rootFolder}/FIX_PROCESS.md`, data: AgentSnapMarkdown.buildFixProcess(bundled, exportedAt), modified: exportedAt },
+    { name: `${rootFolder}/ISSUES.md`, data: markdown, modified },
+    { name: `${rootFolder}/issues.json`, data: AgentSnapIssues.serializeIssuesJson(bundled, exportedAt), modified },
+    { name: `${rootFolder}/AGENT_PROMPT.md`, data: AgentSnapMarkdown.buildAgentPrompt(bundled, AgentSnapIssues.SCHEMA_VERSION), modified },
+    ...assets.map((asset) => ({
+      name: `${rootFolder}/${asset.path}`,
+      data: AgentSnapZip.dataUrlToBytes(asset.dataUrl),
+      modified: asset.modified
+    }))
   ];
-
-  const capturesWithAssets = (project.entries || []).flatMap((entry) => entry.captures || []).filter((capture) => capture.assetPath);
-  const screenshotKeys = capturesWithAssets.map((capture) => screenshotKey(capture.id));
-  const screenshots = screenshotKeys.length > 0 ? await browser.storage.local.get(screenshotKeys) : {};
-
-  for (const capture of capturesWithAssets) {
-    const screenshotDataUrl = screenshots[screenshotKey(capture.id)];
-    if (screenshotDataUrl) {
-      files.push({
-        name: `${rootFolder}/${capture.assetPath}`,
-        data: AgentSnapZip.dataUrlToBytes(screenshotDataUrl),
-        modified: capture.capturedAt
-      });
-    }
-  }
 
   const zipBlob = await AgentSnapZip.createZipBlob(files);
   const filename = `${projectSlug}-agent-snap.zip`;
@@ -839,7 +1019,7 @@ async function projectMarkdownForMessage(projectId) {
   const state = await loadState();
   const project = state.projects[projectId];
   if (!project) throw new Error("Project not found");
-  return { markdown: AgentSnapMarkdown.buildIssueReport(project) };
+  return { markdown: AgentSnapMarkdown.buildIssueReport(AgentSnapSettings.applyEvidence(project, await loadSettings())) };
 }
 
 async function issueMarkdownForMessage(projectId, entryId) {
@@ -849,205 +1029,188 @@ async function issueMarkdownForMessage(projectId, entryId) {
   const entry = (project.entries || []).find((item) => item.id === entryId);
   if (!entry) throw new Error("Issue not found");
   const singleIssueView = { ...project, entries: [entry] };
-  return { markdown: AgentSnapMarkdown.buildIssueReport(singleIssueView) };
+  return { markdown: AgentSnapMarkdown.buildIssueReport(AgentSnapSettings.applyEvidence(singleIssueView, await loadSettings())) };
 }
 
 async function projectJsonForMessage(projectId) {
   const state = await loadState();
   const project = state.projects[projectId];
   if (!project) throw new Error("Project not found");
-  return { json: AgentSnapIssues.serializeIssuesJson(project, new Date().toISOString()) };
+  const filtered = AgentSnapSettings.applyEvidence(project, await loadSettings());
+  return { json: AgentSnapIssues.serializeIssuesJson(filtered, new Date().toISOString()) };
 }
 
-function normalizeBridgeUrl(value) {
-  const text = requireString(value).trim();
-  if (!text) throw new Error("Bridge URL is required");
-  let url;
+async function clearOverlays() {
+  const tab = await getActiveTab();
   try {
-    url = new URL(text);
+    await sendToTab(tab.id, { type: "agentsnap:clear-overlays" });
   } catch (_error) {
-    throw new Error("Bridge URL is not valid");
-  }
-  const hostname = url.hostname.toLowerCase();
-  if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "::1", "[::1]"].includes(hostname)) {
-    throw new Error("Bridge URL must use http on 127.0.0.1, localhost, or ::1");
-  }
-  if (url.username || url.password) throw new Error("Bridge URL must not contain credentials");
-  if (url.pathname !== "/" || url.search || url.hash) throw new Error("Bridge URL must be the bridge origin only");
-  return url.origin;
-}
-
-function normalizeBridgeToken(value) {
-  const token = requireString(value).trim();
-  if (token.length < 16 || token.length > 256 || /\s/.test(token)) {
-    throw new Error("Bridge token must be 16 to 256 characters with no whitespace");
-  }
-  return token;
-}
-
-async function getAgentInboxSettings() {
-  const stored = await browser.storage.local.get([
-    AGENT_INBOX_KEYS.url,
-    AGENT_INBOX_KEYS.token,
-    AGENT_INBOX_KEYS.autoSend
-  ]);
-  const url = requireString(stored[AGENT_INBOX_KEYS.url]).trim();
-  const token = requireString(stored[AGENT_INBOX_KEYS.token]).trim();
-  return {
-    agentInboxUrl: url,
-    agentInboxToken: token,
-    agentInboxAutoSend: Boolean(stored[AGENT_INBOX_KEYS.autoSend]),
-    configured: Boolean(url && token)
-  };
-}
-
-async function saveAgentInboxSettings(payload) {
-  const rawUrl = requireString(payload && payload.agentInboxUrl).trim();
-  const rawToken = requireString(payload && payload.agentInboxToken).trim();
-  const autoSend = Boolean(payload && payload.agentInboxAutoSend);
-  if (!rawUrl && !rawToken) {
-    await browser.storage.local.set({
-      [AGENT_INBOX_KEYS.url]: "",
-      [AGENT_INBOX_KEYS.token]: "",
-      [AGENT_INBOX_KEYS.autoSend]: false
+    /* No content script answers: strip the leftovers directly. */
+    await browser.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => {
+        document.querySelectorAll("[data-agentsnap-ui='true']").forEach((node) => node.remove());
+        document.querySelectorAll(".agentsnap-outlined").forEach((node) => node.classList.remove("agentsnap-outlined"));
+        document.documentElement.classList.remove("agentsnap-capturing");
+      }
     });
-    return { configured: false, agentInboxAutoSend: false };
   }
-  const normalizedUrl = normalizeBridgeUrl(rawUrl);
-  const normalizedToken = normalizeBridgeToken(rawToken);
-  await browser.storage.local.set({
-    [AGENT_INBOX_KEYS.url]: normalizedUrl,
-    [AGENT_INBOX_KEYS.token]: normalizedToken,
-    [AGENT_INBOX_KEYS.autoSend]: autoSend
+  return { cleared: true };
+}
+
+async function sendToTab(tabId, message) {
+  try {
+    return await browser.tabs.sendMessage(tabId, message);
+  } catch (_error) {
+    await injectContentScript(tabId);
+    return browser.tabs.sendMessage(tabId, message);
+  }
+}
+
+function waitForTabLoad(tabId) {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      browser.tabs.onUpdated.removeListener(listener);
+      resolve();
+    };
+    const listener = (updatedId, change) => {
+      if (updatedId === tabId && change.status === "complete") done();
+    };
+    const timer = setTimeout(done, 15000);
+    browser.tabs.onUpdated.addListener(listener);
+    browser.tabs.get(tabId).then((tab) => {
+      if (tab.status === "complete" && tab.url && tab.url !== "about:blank") done();
+    }, done);
   });
-  return { configured: true, agentInboxAutoSend: autoSend };
 }
 
-function agentProjectMetadata(project) {
+/* Focuses a tab already on the issue's page, or opens one. */
+async function openIssuePage(url) {
+  if (!/^https?:\/\//i.test(url)) throw new Error("This page cannot be opened");
+  const tabs = await browser.tabs.query({});
+  let tab = tabs.find((item) => item.url && AgentSnapSettings.samePage(item.url, url));
+  if (tab) {
+    await browser.tabs.update(tab.id, { active: true });
+  } else {
+    tab = await browser.tabs.create({ url, active: true });
+    await waitForTabLoad(tab.id);
+  }
+  if (browser.windows && typeof tab.windowId === "number") {
+    await browser.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  }
+  return tab;
+}
+
+async function captureOnIssuePage(projectId, entryId, mode) {
+  const state = await loadState();
+  const { entry } = findCapture(state, projectId, entryId);
+  const url = entry.captures[0] && entry.captures[0].url;
+  const tab = await openIssuePage(url);
+  await sendToTab(tab.id, { type: "agentsnap:start-capture", mode, projectId, entryId });
+  return { started: true };
+}
+
+/* What the "is it fixed?" card shows for an issue. */
+async function verifyDetails(projectId, entryId) {
+  const state = await loadState();
+  const { entry } = findCapture(state, projectId, entryId);
+  const capture = entry.captures[0];
+  const stored = await browser.storage.local.get(screenshotKey(capture.id));
   return {
-    id: requireString(project.id),
-    name: requireString(project.name),
-    slug: requireString(project.slug)
+    url: capture.url,
+    issue: { number: entry.number, note: entry.note },
+    selector: capture.element ? capture.element.cssSelector : "",
+    before: stored[screenshotKey(capture.id)] || null
   };
 }
 
-async function buildAgentInboxPayload(project, entry) {
-  const scopedProject = entry ? { ...project, entries: [entry] } : project;
-  const exportedAt = new Date().toISOString();
-  const entries = scopedProject.entries || [];
-  const files = [
-    { path: "FIX_PROCESS.md", text: AgentSnapMarkdown.buildFixProcess(scopedProject, exportedAt) },
-    { path: "ISSUES.md", text: AgentSnapMarkdown.buildIssueReport(scopedProject) },
-    { path: "issues.json", text: AgentSnapIssues.serializeIssuesJson(scopedProject, exportedAt) },
-    { path: "AGENT_PROMPT.md", text: AgentSnapMarkdown.buildAgentPrompt(scopedProject, AgentSnapIssues.SCHEMA_VERSION) }
-  ];
-
-  const capturesWithAssets = entries.flatMap((item) => item.captures || []).filter((capture) => capture.assetPath);
-  const screenshotKeys = capturesWithAssets.map((capture) => screenshotKey(capture.id));
-  const screenshots = screenshotKeys.length > 0 ? await browser.storage.local.get(screenshotKeys) : {};
-  for (const capture of capturesWithAssets) {
-    const screenshotDataUrl = screenshots[screenshotKey(capture.id)];
-    if (screenshotDataUrl) files.push({ path: capture.assetPath, dataUrl: screenshotDataUrl });
-  }
-
-  const issueCount = entries.length;
-  const firstCapture = entry && entry.captures && entry.captures[0] ? entry.captures[0] : null;
-  return {
-    type: entry ? "agentsnap.issue.created" : "agentsnap.project.sent",
-    project: agentProjectMetadata(project),
-    issue: entry ? { id: entry.id, number: entry.number } : undefined,
-    capture: firstCapture ? { id: firstCapture.id, type: firstCapture.type } : undefined,
-    summary: entry
-      ? `Issue #${entry.number} from '${project.name}' sent to agent inbox`
-      : `Project '${project.name}' sent to agent inbox (${issueCount} issue${issueCount === 1 ? "" : "s"})`,
-    files
-  };
+async function checkFix(projectId, entryId) {
+  const { url, ...details } = await verifyDetails(projectId, entryId);
+  const agent = await syncAgent(true);
+  const request = agent.requests.find((item) => item.kind === "verify" && item.entryId === entryId) || null;
+  const tab = await openIssuePage(url);
+  await sendToTab(tab.id, { type: "agentsnap:show-verify", request, ...details });
+  return { started: true };
 }
 
-async function postAgentPayload(settings, payload) {
-  if (!settings.configured) {
-    throw new Error("Configure the AgentSnap bridge URL and token before sending to an agent");
-  }
-  let response;
+/* Opens the on-page prompt for an issue's pending question, on the current tab. */
+async function showAgentRequest(entryId) {
+  const agent = await syncAgent(true);
+  const request = agent.requests.find((item) => item.entryId === entryId);
+  if (!request) throw new Error("The agent is no longer waiting on this issue");
+  const tab = await getActiveTab();
+  await sendToTab(tab.id, { type: "agentsnap:show-request", request });
+  return { shown: true };
+}
+
+/* Shows a capture full size on the current page, or on the settings page if that tab cannot host it. */
+async function openViewer(projectId, entryId, captureId) {
+  findCapture(await loadState(), projectId, entryId, captureId);
   try {
-    response = await fetch(`${settings.agentInboxUrl}/v1/payloads`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${settings.agentInboxToken}`
-      },
-      body: JSON.stringify(payload)
-    });
+    const tab = await getActiveTab();
+    await sendToTab(tab.id, { type: "agentsnap:show-viewer", projectId, entryId, captureId });
   } catch (_error) {
-    throw new Error(`Could not reach the AgentSnap bridge at ${settings.agentInboxUrl}. Start the bridge and try again.`);
+    await openSettings(`view/${projectId}/${entryId}/${captureId}`);
   }
-
-  const text = await response.text();
-  let body = {};
-  try {
-    body = text ? JSON.parse(text) : {};
-  } catch (_error) {
-    body = {};
-  }
-  if (!response.ok) {
-    const detail = body && body.error ? body.error : `HTTP ${response.status}`;
-    throw new Error(`AgentSnap bridge rejected the payload: ${detail}`);
-  }
-  return body;
+  return { opened: true };
 }
 
-async function sendAgentPayloadForProject(projectId, entryId = null) {
-  const [state, settings] = await Promise.all([loadState(), getAgentInboxSettings()]);
-  const project = state.projects[projectId];
-  if (!project) throw new Error("Project not found");
-  const entry = entryId ? (project.entries || []).find((item) => item.id === entryId) : null;
-  if (entryId && !entry) throw new Error("Issue not found");
-  const payload = await buildAgentInboxPayload(project, entry);
-  const result = await postAgentPayload(settings, payload);
-  return {
-    eventId: result.eventId || "",
-    payloadId: result.payloadId || "",
-    payloadPath: result.payloadPath || "",
-    filesWritten: Number(result.filesWritten) || 0,
-    warnings: Array.isArray(result.warnings) ? result.warnings : [],
-    summary: payload.summary
-  };
+async function openSettings(hash) {
+  const url = browser.runtime.getURL(`options/options.html${hash ? `#${hash}` : ""}`);
+  await browser.tabs.create({ url });
+  return { opened: true };
 }
 
-async function sendProjectToAgent(projectId) {
-  return sendAgentPayloadForProject(projectId);
-}
-
-async function sendIssueToAgent(projectId, entryId) {
-  return sendAgentPayloadForProject(projectId, entryId);
-}
-
-async function maybeAutoSendIssue(projectId, entryId) {
-  try {
-    const settings = await getAgentInboxSettings();
-    if (!settings.agentInboxAutoSend || !settings.configured) return;
-    await sendIssueToAgent(projectId, entryId);
-  } catch (error) {
-    console.warn("AgentSnap auto-send failed", error && error.message ? error.message : error);
+async function startCaptureCommand(command) {
+  const tab = await getActiveTab();
+  if (command === "hide-zone") {
+    await sendToTab(tab.id, { type: "agentsnap:pick-zone" });
+    return;
   }
+  const state = await selectProjectForUrl(tab.url);
+  if (!state.activeProjectId) return;
+  await startCapture(command === "capture-region" ? "region" : "element", null, state.activeProjectId);
+}
+
+if (browser.commands) {
+  browser.commands.onCommand.addListener((command) => {
+    startCaptureCommand(command).catch((error) => console.warn("AgentSnap shortcut failed", error.message || error));
+  });
 }
 
 async function handleMessage(message, sender) {
   switch (message.type) {
     case "agentsnap:get-state":
-      return stateForPopup(await loadState());
+      /* Only a user action passes a url: page scripts in other tabs must not
+         switch the project back and forth. */
+      return stateForPopup(await selectProjectForUrl(message.url));
     case "agentsnap:create-project":
-      return createProject(message.name);
+      return createProject(message.name, message.website);
+    case "agentsnap:update-project":
+      return updateProject(message.projectId, message.patch);
     case "agentsnap:set-active-project":
       return setActiveProject(message.projectId);
     case "agentsnap:delete-entry":
       return deleteEntry(message.projectId, message.entryId);
     case "agentsnap:delete-project":
       return deleteProject(message.projectId);
+    case "agentsnap:delete-capture":
+      return deleteCapture(message.projectId, message.entryId, message.captureId);
+    case "agentsnap:clear-overlays":
+      return clearOverlays();
+    case "agentsnap:get-verify-details":
+      return verifyDetails(message.projectId, message.entryId);
+    case "agentsnap:get-capture-images":
+      return captureImages(message.projectId, message.entryId);
+    case "agentsnap:save-annotation":
+      return saveAnnotation(message);
     case "agentsnap:set-dock-hidden":
       return setDockHidden(message.hidden);
     case "agentsnap:start-capture":
       return startCapture(message.mode, message.entryId, message.projectId);
+    case "agentsnap:capture-on-issue-page":
+      return captureOnIssuePage(message.projectId, message.entryId, message.mode);
     case "agentsnap:capture-screenshot":
       return captureScreenshotForMessage(message.payload, sender);
     case "agentsnap:get-network-diagnostics":
@@ -1057,25 +1220,55 @@ async function handleMessage(message, sender) {
     case "agentsnap:add-capture":
       return addCaptureToEntry(message.projectId, message.entryId, message.payload);
     case "agentsnap:update-entry-note":
-      return updateEntryNote(message.projectId, message.entryId, message.note);
+      return updateEntryNote(message.projectId, message.entryId, message.note, message.evidence);
     case "agentsnap:export-project":
       return exportProject(message.projectId);
+    case "agentsnap:export-active-project":
+      return exportActiveProject();
     case "agentsnap:get-project-markdown":
       return projectMarkdownForMessage(message.projectId);
     case "agentsnap:get-issue-markdown":
       return issueMarkdownForMessage(message.projectId, message.entryId);
     case "agentsnap:get-project-json":
       return projectJsonForMessage(message.projectId);
+    case "agentsnap:get-settings":
+      return { settings: await loadSettings() };
+    case "agentsnap:save-settings":
+      return saveSettings(message.patch);
+    case "agentsnap:get-zones":
+      return { zones: await loadZones() };
+    case "agentsnap:add-zone":
+      return addZone(message.zone);
+    case "agentsnap:remove-zone":
+      return removeZone(message.zoneId);
+    case "agentsnap:open-viewer":
+      return openViewer(message.projectId, message.entryId, message.captureId);
+    case "agentsnap:open-settings":
+      return openSettings(message.hash);
     case "agentsnap:get-agent-inbox-settings":
       return getAgentInboxSettings();
     case "agentsnap:save-agent-inbox-settings":
       return saveAgentInboxSettings(message);
+    case "agentsnap:set-auto-send":
+      return setAutoSend(message.value);
+    case "agentsnap:pair-agent":
+      return pairWithAgent(message.code, message.url);
+    case "agentsnap:disconnect-agent":
+      return disconnectAgent();
+    case "agentsnap:agent-sync":
+      return { agent: await syncAgent(Boolean(message.force)) };
+    case "agentsnap:agent-respond":
+      return respondToAgent(message.requestId, message.fields);
+    case "agentsnap:send-requested-evidence":
+      return sendRequestedEvidence(message.request, message.kinds);
+    case "agentsnap:show-agent-request":
+      return showAgentRequest(message.entryId);
+    case "agentsnap:check-fix":
+      return checkFix(message.projectId, message.entryId);
     case "agentsnap:send-project-to-agent":
-      return sendProjectToAgent(message.projectId);
+      return sendAgentPayloadForProject(message.projectId);
     case "agentsnap:send-issue-to-agent":
-      return sendIssueToAgent(message.projectId, message.entryId);
-    case "agentsnap:export-active-project":
-      return exportActiveProject();
+      return sendAgentPayloadForProject(message.projectId, message.entryId);
     default:
       throw new Error(`Unknown AgentSnap message type: ${message.type}`);
   }
